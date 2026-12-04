@@ -59,10 +59,12 @@ Results appear in the Remux Queue and History. The new inventory revision keeps
 the same file identity and semantic tags; open the file again in your player
 and refresh Jellyfin metadata if needed. External subtitles are unchanged.
 
-Initially supports probed SDR MKVs and explicitly confirmed static HDR10 only.
-Dolby Vision (including P7 FEL/MEL), HDR10+, HLG, uncertain HDR, hardlinks,
-unknown metadata, non-MKV files and Preserve A/V are refused. Seed mode is
-read-only for subtitle cleanup. See [subtitle cleanup safety, API, worker
+Probed MKVs are eligible regardless of HDR classification: SDR, HDR10,
+HDR10+, HLG, Dolby Vision (including P7 FEL/MEL) and unknown HDR. All video
+tracks, packet data and Matroska HDR/DV extensions are verified before
+replacement; a mismatch fails the job, not the format classification.
+Hardlinks, missing probe metadata, non-MKV files and Preserve A/V remain
+protected. Seed mode is read-only for subtitle cleanup. See [subtitle cleanup safety, API, worker
 operations and validation](docs/SUBTITLE_CLEANUP.md). The workspace and media
 filesystems must have enough space for full-size copies; this is I/O-bound.
 

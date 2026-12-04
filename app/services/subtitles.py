@@ -23,11 +23,9 @@ def subtitle_reasons(item, tags: list[str], keep_indices: list[int] | None = Non
         video = [s for s in probe.streams if s.kind == "video"]
         if not video or any(s.kind == "data" or s.dispositions.get("attached_pic") for s in probe.streams):
             reasons.append("Unsupported stream layout; no data or attached-picture video streams.")
-        if item.hdr not in (None, "hdr10") or any(
-                s.hdr and (s.hdr.classify().dolby_vision or s.hdr.classify().hdr10plus
-                           or (item.hdr == "hdr10" and s.hdr.classify().uncertain))
-                for s in video):
-            reasons.append("Dolby Vision, dynamic or uncertain HDR is not validated for remux.")
+        # HDR classification is a transcoding constraint, not a remux constraint.
+        # All video tracks (including separate DV enhancement tracks) are copied.
+        # Validate the actual data, not an incomplete scanner classification.
     indices = {s.index for s in subtitle_tracks(probe)}
     if not indices:
         reasons.append("No embedded subtitles are available.")

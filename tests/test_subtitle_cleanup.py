@@ -192,7 +192,7 @@ def test_hardlinked_source_refused_before_any_mutation(library):
         assert target.read_bytes() == before
 
 
-def test_remux_policy_is_separate_from_compression_and_protects_dynamic_hdr():
+def test_remux_policy_is_separate_from_compression_for_all_hdr_formats():
     from app.models.media import Movie
     from app.models.probe import MediaProbeResult, StreamFacts
     probe = MediaProbeResult(container="matroska,webm", streams=[
@@ -205,8 +205,15 @@ def test_remux_policy_is_separate_from_compression_and_protects_dynamic_hdr():
                  size=1000, hardlinks=1, probe=probe, processing_supported=False)
     assert not subtitle_reasons(item, ["Preserve Audio", "Preserve Video"], [1])
     assert subtitle_reasons(item, ["Preserve A/V"], [1])
-    for hdr in ("dolby_vision", "dolby_vision_hdr10", "hdr10plus", "unknown", "hlg"):
-        assert subtitle_reasons(item.model_copy(update={"hdr": hdr}), [], [1])
+    for hdr in (None, "hdr10", "dolby_vision", "dolby_vision_hdr10", "hdr10plus", "unknown", "hlg"):
+        assert not subtitle_reasons(item.model_copy(update={"hdr": hdr}), [], [1])
+    from app.models.probe import HDRSignalling
+    for signalling in (HDRSignalling(transfer="smpte2084", primaries="bt2020", bit_depth=10),
+                        HDRSignalling(dolby_vision_rpu=True, dolby_vision_config={"dv_profile": 7}),
+                        HDRSignalling(hdr10plus_metadata=True)):
+        altered = probe.model_copy(update={"streams": [
+            probe.streams[0].model_copy(update={"hdr": signalling}), *probe.streams[1:]]})
+        assert not subtitle_reasons(item.model_copy(update={"probe": altered}), [], [1])
 
 
 def test_mkvtoolnix_ids_are_not_ffprobe_indices():

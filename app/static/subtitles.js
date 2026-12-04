@@ -93,7 +93,7 @@ export function setupSubtitles(library, refreshQueue) {
       $('#subtitles-name').textContent = data.name;
       $('#subtitles-source').textContent = [data.resolution, label(data.codec), label(data.hdr), 'MKV', size(data.size)].filter(Boolean).join(' · ');
       status.textContent = data.eligible
-        ? 'Lossless remux · replaces the source only after validation. No GPU or encoder required. Temporary space for full-size copies is needed.'
+        ? 'Lossless remux · all video/audio tracks, HDR and Dolby Vision data are validated before replacing the source. No GPU or encoder required. Temporary space for full-size copies is needed.'
         : (data.reasons || []).join(' ');
       status.classList.toggle('error', !data.eligible);
       render();
