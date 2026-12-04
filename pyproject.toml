@@ -10,6 +10,9 @@ requires-python = ">=3.12"
 
 dependencies = [
     "fastapi>=0.115",
+    # FastAPI 0.165.1 passes logger arguments positionally; OTel 1.46 makes
+    # them keyword-only. Keep the last compatible API until FastAPI fixes it.
+    "opentelemetry-api<1.46",
     "uvicorn[standard]>=0.30",
     "jinja2>=3.1",
     "pydantic-settings>=2.5",

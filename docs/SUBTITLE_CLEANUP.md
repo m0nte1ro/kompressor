@@ -25,10 +25,11 @@ the final journalled source swap is not stoppable from the UI.
 
 - Probed MKV, a captured filesystem revision, one hardlink, writable source
   directory and sufficient workspace/media free space. No arbitrary client path.
-- SDR and explicitly confirmed static HDR10; sampling in the current scanner
-  cannot establish the absence of dynamic HDR metadata in many HDR10 sources,
-  so those sources remain blocked. Dolby Vision (including P7 FEL/MEL), HDR10+,
-  HLG and unknown HDR are not yet enabled. No bypass or fallback to encoding.
+- SDR, HDR10, HDR10+, HLG, Dolby Vision (including P5/P7 FEL/MEL/P8 and
+  multiple video tracks), and unknown HDR are eligible. No HDR allowlist or
+  inference of absent dynamic metadata is needed. Actual packet and extension
+  equality determines success. There is no fallback to encoding; CPU/GPU
+  transcoding restrictions are unchanged.
 - Preserve A/V blocks modification. Preserve Video and Preserve Audio are
   satisfied by passthrough. Automatic compression blockers (REMUX, source
   codec, bitrate, quality floor) do not themselves block subtitle-only remux.
@@ -47,12 +48,18 @@ explicit confirmation. The worker repeats policy and source checks, probes the
 source, identifies MKVToolNix track IDs, checks stream ordering, and runs
 `mkvmerge` using an explicit subtitle selection and preserved track order.
 There is no decode/encode of retained tracks during remux. FFprobe may decode
-a small sample for metadata, and FFmpeg hashes the retained packet data
-without re-encoding. MKVToolNix warnings are treated as failures.
+a small sample for metadata, and FFprobe hashes the retained input packets
+directly without decoding/re-encoding during verification. MKVToolNix warnings
+are treated as failures.
 
-Before replacing anything, compare all retained video, audio and subtitle
-SHA-256 stream hashes (a full read of source and output), codecs, private data,
-track UIDs/flags and supported metadata. Verify chapters and attachments,
+Before replacing anything, compare the number, order, size and SHA-256 digest
+of every retained video, audio and subtitle packet (including in-band HEVC
+RPU/EL and HDR10+ SEI), codecs, private data, track UIDs/flags and supported
+metadata. A bounded-memory EBML audit also compares original Colour/Mastering
+fields, codec BlockAdditionMapping configuration (including dvcC/dvvC), and
+each BlockAdditional payload bound to its block/track. This covers opaque
+extension bytes that streamhash does not expose. No DV profile conversion,
+tone mapping, EL removal, or RPU rewriting is performed. Verify chapters and attachments,
 including attachment byte digests. Muxer statistics and creation timestamps
 may be regenerated. Any disagreement fails closed. SourceReplacer stages a
 verified copy on the source filesystem, compares the full copy digest and
@@ -114,8 +121,12 @@ can be close to one full source-sized copy in workspace plus another beside
 the original, with a safety margin. Disk capacity/throughput and concurrent
 CPU/GPU encoding determine actual duration; no universal ETA is promised.
 No new GPU work. Use a disposable small SDR MKV first, verify Jellyfin/Zidoo
-playback and subtitle list, then try a larger source. Actual dynamic HDR/DV
-profiles and the user's storage/player environment require independent
-acceptance tests before enabling support. Tests include real MKV files with
-multiple audio/subtitle tracks, chapters and attachment data, policy refusals,
-revision/duplicate checks, queue restart and injected validation failure.
+playback and subtitle list, then try a larger source. Then test copies of HDR10, HDR10+, HLG and Dolby Vision P5/P7 MEL/P7 FEL/P8
+sources. Those formats are enabled, not gated pending player tests. A
+validation mismatch reports a failure and leaves the original intact; inspect
+the History error and report the input profile. Playback compatibility on
+Jellyfin/Zidoo and actual commercial DV FEL/MEL samples are still to be tested
+on the target environment. The automated suite covers real SDR/HDR/HLG MKVs,
+all HDR policy classifications and synthetic binary DV extension fixtures
+(including deliberate config/payload corruption); synthetic fixtures are not
+a claim of full Dolby Vision playback certification.

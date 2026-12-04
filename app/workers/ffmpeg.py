@@ -2,6 +2,7 @@
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 import logging
 import os
@@ -367,10 +368,58 @@ class FFmpegEncoder:
             raise FFmpegError("Audio verification returned an unexpected hash report.")
         return [hashes[index] for index in range(len(selectors))]
 
+    def remux_packet_hashes(self, job_id: str, ffprobe: str, path: Path,
+                            streams: list[dict]) -> list[tuple[int, str]]:
+        """Hash the ordered, exact demuxed packet sizes and SHA-256 values.
+
+        Unlike an FFmpeg output muxer, ffprobe hashes the input packets directly.
+        This covers all HEVC NAL bytes (including RPU and in-band enhancement
+        layer), preserves packet boundaries, and does not decode or re-encode.
+        Matroska opaque block additions are checked separately.
+        """
+        indices = [s["index"] for s in streams if s["codec_type"] != "attachment"]
+        digests = {index: sha256() for index in indices}
+        counts = dict.fromkeys(indices, 0)
+
+        def packet(line: str) -> None:
+            # Compact format contains only the three requested numeric/hash
+            # fields, not tags or user-controlled text.
+            if not line.strip():
+                return
+            fields = dict(part.split("=", 1) for part in line.strip().split("|") if "=" in part)
+            try:
+                index = int(fields["stream_index"])
+            except (KeyError, ValueError) as error:
+                raise FFmpegError("Invalid packet verification report.") from error
+            if index not in digests:
+                return
+            digest = fields.get("data_hash", "")
+            size = fields.get("size", "")
+            if not re.fullmatch(r"SHA256:[0-9a-f]{64}", digest) or not size.isdecimal():
+                raise FFmpegError("Missing or invalid packet digest during remux verification.")
+            digests[index].update(f"{size}:{digest}\n".encode("ascii"))
+            counts[index] += 1
+
+        command = [ffprobe, "-v", "error", "-protocol_whitelist", "file,pipe",
+                   "-nofind_stream_info", "-show_packets", "-show_data_hash", "sha256", "-show_entries",
+                   "packet=stream_index,size,data_hash", "-of", "compact=p=0:nk=0",
+                   "-i", str(path)]
+        _, stderr, code = self._run_owned(job_id, command, "verify retained packets",
+                                           "Packet verification was stopped.", stdout_line=packet)
+        if code or stderr.strip():
+            raise FFmpegError(f"Packet verification failed: {stderr.strip()[-2000:]}", code)
+        if any(not counts[s["index"]] for s in streams if s["codec_type"] in ("video", "audio")):
+            raise FFmpegError("Packet verification found an empty video/audio stream.")
+        return [(counts[index], digests[index].hexdigest()) for index in indices]
+
     def _run_owned(self, job_id: str, command: list[str], what: str,
-                   stopped: str, progress_callback: Callable[[float, float], None] | None = None) -> tuple[str, str, int]:
-        """Run a helper ffmpeg owned like an encode: Stop & Skip, shutdown and the
-        stall watchdog end it. The command must write -progress to stdout."""
+                   stopped: str, progress_callback: Callable[[float, float], None] | None = None,
+                   stdout_line: Callable[[str], None] | None = None) -> tuple[str, str, int]:
+        """Run an owned helper with cancellation and a stall watchdog.
+
+        FFmpeg/mkvmerge report progress; streaming ffprobe packet reports
+        advance the watchdog per line and never accumulate in memory.
+        """
         try:
             process = subprocess.Popen(command, shell=False, stdin=subprocess.DEVNULL,
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -392,9 +441,13 @@ class FFmpegEncoder:
         reader.start()
         watch = _StallWatch(lambda: self._terminate(process), self.stall_seconds, f"ffmpeg-watchdog-{job_id}")
         try:
-            for line in process.stdout:
-                stdout.append(line)
-                watch.feed(line)
+            for number, line in enumerate(process.stdout, 1):
+                if stdout_line is None:
+                    stdout.append(line)
+                    watch.feed(line)
+                else:
+                    stdout_line(line)
+                    watch.feed(f"frame={number}")
                 if progress_callback is not None:
                     match = re.fullmatch(r"#GUI#progress\s+(\d+)%", line.strip())
                     if match:

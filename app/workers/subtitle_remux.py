@@ -15,6 +15,7 @@ from app.services.reconciliation import ReconciliationService
 from app.services.subtitles import subtitle_reasons, subtitle_tracks
 from app.workers.ffmpeg import EncodingCancelled, MKV_STATISTICS_TAGS, statistics_name
 from app.workers.replacement import replacement_reasons
+from app.workers.matroska_extensions import inspect_extensions, extension_errors
 
 if TYPE_CHECKING:
     from app.workers.real import RealEncoderWorker
@@ -220,13 +221,25 @@ def execute_subtitle_cleanup(worker: RealEncoderWorker, job: QueueJob, entry) ->
     dst = raw_probe(ffprobe, output.partial_path)
     out_mkv = identify(worker.mkvmerge_binary, output.partial_path)
     errors = metadata_errors(raw, dst, retained, mkv, out_mkv, kept_tracks)
+    def check_cancelled():
+        if worker._stop.is_set() or worker.cancelled_by_request(job.id):
+            raise EncodingCancelled("Subtitle cleanup stopped during lossless verification.")
+
     if not errors:
-        old_selectors = [f"0:{s['index']}" for s in retained if s["codec_type"] != "attachment"]
-        new_selectors = [f"0:{s['index']}" for s in dst["streams"] if s["codec_type"] != "attachment"]
-        before = worker.encoder.packet_hashes(job.id, source, old_selectors, allowed_kinds="vas")
-        after = worker.encoder.packet_hashes(job.id, output.partial_path, new_selectors, allowed_kinds="vas")
+        before = worker.encoder.remux_packet_hashes(job.id, ffprobe, source, retained)
+        after = worker.encoder.remux_packet_hashes(job.id, ffprobe, output.partial_path, dst["streams"])
         if before != after:
-            errors.append("One or more retained video, audio or subtitle bitstreams differ.")
+            errors.append("One or more retained video, audio or subtitle packet sequences differ.")
+    if not errors:
+        # ffprobe cannot expose every opaque Matroska extension byte. Audit the
+        # actual dvcC/dvvC mappings, mastering metadata and BlockAdditional
+        # contents, including any external-to-bitstream DV enhancement data.
+        uids = [t.get("properties", {}).get("uid") for t in kept_tracks]
+        if any(not isinstance(uid, int) or uid <= 0 for uid in uids):
+            raise Conflict("Missing stable Matroska TrackUID for lossless validation.")
+        source_extensions = inspect_extensions(source, check_cancelled)
+        output_extensions = inspect_extensions(output.partial_path, check_cancelled)
+        errors.extend(extension_errors(source_extensions, output_extensions, uids))
     if errors:
         queue.record_validation_errors(job.id, errors)
         raise Conflict("Lossless validation failed: " + "; ".join(errors))
