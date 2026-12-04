@@ -36,6 +36,8 @@ jobs:
           dc up -d --wait --wait-timeout 150 --no-build
           dc exec -T worker-remux mkvmerge --version
           dc exec -T worker-cpu ffmpeg -hide_banner -encoders 2>/dev/null | grep libx265
+          dc exec -T web python -m app.tools.vmaf_smoke
+          curl -fsS http://127.0.0.1:18080/api/settings/runtime | python -c 'import json,sys; d=json.load(sys.stdin); assert d["vmaf_available"] and d["vmaf_binary"] == "/opt/kompressor-vmaf/bin/ffmpeg"'
           curl -fsS http://127.0.0.1:18080/healthz
           curl -fsS http://127.0.0.1:18080/api/settings/runtime | python -c 'import json,sys; d=json.load(sys.stdin); assert d["remux_worker"]["running"] and d["remux_worker"]["mkvmerge_available"] and d["remux_worker"]["accepting_jobs"]; assert "cpu" in d["supported_backends"]'
           started() { docker inspect -f '{{.State.StartedAt}}' "$(dc ps -q "$1")"; }

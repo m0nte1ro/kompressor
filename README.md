@@ -194,7 +194,11 @@ These apply in both modes unless marked **Seed** or **Filesystem**.
   completed keep-original encode offers **Replace source**, which re-validates the
   kept output and swaps it in on its worker lane; **Compare**, which writes random
   side-by-side screenshots to `<workspace>/compare/`; and **Benchmark**, which
-  scores a chosen number of seconds with VMAF.
+  scores a chosen number of seconds with VMAF. Docker includes a separate CPU-only
+  FFmpeg/libvmaf binary with standard and 4K models; encoding/Compare still use
+  the normal FFmpeg. Verify both models with `docker compose --env-file .env.docker
+  exec web python -m app.tools.vmaf_smoke`. Native installs may set
+  `KOMPRESSOR_VMAF_FFMPEG_BINARY` independently.
 - Default order is estimated bytes saved, descending. Manual priority overrides
   this order; Move next overrides priority within the same lane. Changing a job’s
   priority clears its Move next override. Active jobs require Stop & Skip.

@@ -98,10 +98,29 @@ Check the actual runtime smoke test before queuing GPU jobs. The driver in the
 image does not replace the kernel driver or fix LXC device permissions.
 Changing the render device or groups requires recreating affected containers
 (`up -d`), not just restarting them. GPU availability is hardware-specific.
-The distribution FFmpeg build may lack optional libvmaf; check
-`docker compose --env-file .env.docker exec web ffmpeg -filters` before using
-Benchmark. The existing app reports an unavailable filter rather than
-pretending to run VMAF. Compare screenshots and normal encoding are separate.
+The image includes a dedicated FFmpeg 7.1.5 analysis binary linked with
+libvmaf 3.0.0 at `/opt/kompressor-vmaf/bin/ffmpeg`. Both standard and 4K
+v0.6.1 models are compiled into libvmaf; the JSON originals are also included.
+The multi-stage build pins upstream Git commits and copies only runtime
+artifacts. First-frame alignment, Compare screenshots, CPU/GPU encoding and
+remux still use the distribution FFmpeg. Benchmark runs in web at low CPU
+priority, not on the iGPU. No host FFmpeg or model mounts are needed.
+Native deployments can set `KOMPRESSOR_VMAF_FFMPEG_BINARY` separately; when
+unset Benchmark uses `KOMPRESSOR_FFMPEG_BINARY` as before.
+
+Check Settings or `/api/settings/runtime` for the VMAF binary and filter
+availability. Test both models through the real benchmark service (no
+library files or database are used):
+
+```sh
+docker compose --env-file .env.docker exec web python -m app.tools.vmaf_smoke
+```
+
+The first uncached build compiles two upstream projects and requires more
+time and disk space than previous images. Build tools stay in intermediate
+layers; inspect build cache usage with `docker system df` and prune unused
+build cache when no builds are running. Upstream source revisions are
+recorded in Dockerfile; keep runtime binaries and models updated together.
 
 ## Migrate the current systemd installation
 

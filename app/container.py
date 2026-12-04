@@ -145,7 +145,8 @@ def build_media_processor(config: Settings, database_path: Path | None = None, *
         queue.recover(backends={worker_backend})
     # History quality tools are read-only and run in the WebUI process.
     analysis = (AnalysisService(config.ffmpeg_binary, config.workspace_root / "compare",
-                                queue.analysis_target, queue.record_analysis)
+                                queue.analysis_target, queue.record_analysis,
+                                vmaf_ffmpeg=config.vmaf_ffmpeg_binary)
                 if isinstance(worker, RealEncoderWorker) and process_role == "web" else None)
     return MediaProcessor(
         catalog,
