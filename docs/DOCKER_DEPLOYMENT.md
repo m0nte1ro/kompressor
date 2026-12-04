@@ -14,7 +14,7 @@ required media mounts and GPU render node to that LXC first.
 | `web` | FastAPI, discovery, eligibility, settings and History analysis |
 | `worker-cpu` | Existing CPU/libx265 jobs |
 | `worker-gpu` | Existing Intel VA-API jobs (optional GPU profile) |
-| `worker-remux` | Independent MKVToolNix lane for guarded subtitle cleanup |
+| `worker-remux` | Independent FFmpeg/MKVToolNix lane for guarded subtitle cleanup |
 
 The remux service checks its tools and workspace, owns its own kernel lock and
 reports liveness in Settings and `/api/settings/runtime`. It claims only subtitle

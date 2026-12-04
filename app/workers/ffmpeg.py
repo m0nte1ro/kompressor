@@ -454,6 +454,8 @@ class FFmpegEncoder:
                         percent = int(match[1])
                         watch.feed(f"frame={percent}")
                         progress_callback(float(percent), monotonic() - started)
+                    elif line.strip() == "progress=end":
+                        progress_callback(99.0, monotonic() - started)
             process.wait()
             reader.join()
         finally:
@@ -478,10 +480,17 @@ class FFmpegEncoder:
         stdout, stderr, code = self._run_owned(
             job.id, [str(partial) if arg == "{output}" else arg for arg in command], "remux subtitles",
             "Subtitle remux was stopped.", progress_callback=progress_callback)
-        # mkvmerge exit 1 denotes warnings, not a fully clean result. Fail closed.
-        if code != 0:
-            raise FFmpegError(f"MKVToolNix remux failed or warned ({code}): {(stderr + stdout)[-2000:]}", code)
+        # mkvmerge exit 1 denotes warnings; FFmpeg -v error emits errors only.
+        if code != 0 or stderr.strip():
+            raise FFmpegError(f"Subtitle remux failed or warned ({code}): {(stderr + stdout)[-2000:]}", code)
         return FFmpegOutput(partial, final, code, stderr)
+
+    def remux_edit_headers(self, job_id: str, command: list[str]) -> None:
+        """Owned, cancellable metadata-only edit of the temporary remux candidate."""
+        stdout, stderr, code = self._run_owned(job_id, command, "restore Matroska track headers",
+                                               "Subtitle remux header edit was stopped.")
+        if code or stderr.strip():
+            raise FFmpegError(f"Matroska header edit failed or warned ({code}): {(stderr + stdout)[-2000:]}", code)
 
     def decode_errors(self, job_id: str, path: Path, *, encoded_frames: int | None = None,
                       source_frames: int | None = None) -> list[str]:

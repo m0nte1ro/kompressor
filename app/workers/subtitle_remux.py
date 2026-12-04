@@ -1,4 +1,4 @@
-"""Lossless MKV subtitle cleanup, using MKVToolNix and guarded source replacement."""
+"""Lossless MKV subtitle cleanup with validated FFmpeg/MKVToolNix passthrough."""
 from __future__ import annotations
 
 import json
@@ -13,7 +13,7 @@ from app.models.queue import QueueJob, ReplacementJournal
 from app.services.errors import Conflict
 from app.services.reconciliation import ReconciliationService
 from app.services.subtitles import subtitle_reasons, subtitle_tracks
-from app.workers.ffmpeg import EncodingCancelled, MKV_STATISTICS_TAGS, statistics_name
+from app.workers.ffmpeg import EncodingCancelled, FFmpegError, MKV_STATISTICS_TAGS, statistics_name
 from app.workers.replacement import replacement_reasons
 from app.workers.matroska_extensions import inspect_extensions, extension_errors
 
@@ -88,6 +88,70 @@ def mkv_plan(binary: str, path: Path, raw: dict, mkv: dict, keep: list[int]) -> 
     return args, kept_tracks
 
 
+def ffmpeg_plan(binary: str, path: Path, retained: list[dict]) -> list[str]:
+    """Explicit stream order, no automatic bitstream filtering or encoding."""
+    args = [binary, "-hide_banner", "-nostdin", "-v", "error", "-xerror",
+            "-protocol_whitelist", "file,pipe", "-copyts", "-i", str(path)]
+    for stream in retained:
+        args += ["-map", f"0:{stream['index']}"]
+    args += ["-map_metadata", "0", "-map_chapters", "0", "-c", "copy",
+             "-fflags", "-autobsf", "-avoid_negative_ts", "disabled",
+             "-progress", "pipe:1", "-nostats"]
+    # Explicitly disable the muxer's automatic default-track selection.
+    for index, stream in enumerate(retained):
+        if stream["codec_type"] != "attachment":
+            flags = [name for name, enabled in stream.get("disposition", {}).items() if enabled]
+            args += [f"-disposition:{index}", "+".join(flags) or "0"]
+    return args + ["-f", "matroska", "{output}"]
+
+
+def restore_track_headers(worker: RealEncoderWorker, job_id: str, path: Path,
+                          kept_tracks: list[dict], output: dict) -> None:
+    """Restore stable UIDs and extended language tags on the candidate ONLY.
+
+    mkvpropedit updates tag/chapter references when changing TrackUIDs. Never
+    edit codec private data or HDR fields to conceal a remux mismatch.
+    All subsequent metadata and binary audits still have to pass.
+    """
+    tracks = output.get("tracks", [])
+    if len(tracks) != len(kept_tracks) or any(
+            old["type"] != new["type"] or old.get("codec") != new.get("codec")
+            for old, new in zip(kept_tracks, tracks)):
+        raise Conflict("FFmpeg output track order or codec differs.")
+    binary = str(Path(worker.mkvmerge_binary).with_name("mkvpropedit"))
+    edits = []
+    for ordinal, (old, new) in enumerate(zip(kept_tracks, tracks), 1):
+        before, after = old.get("properties", {}), new.get("properties", {})
+        changes = []
+        uid = before.get("uid")
+        if not isinstance(uid, int) or uid <= 0:
+            raise Conflict("Missing stable source TrackUID.")
+        if uid != after.get("uid"):
+            changes += ["--set", f"track-uid={uid}"]
+        if "language_ietf" in before and before["language_ietf"] != after.get("language_ietf"):
+            changes += ["--set", f"language-ietf={before['language_ietf']}"]
+        if changes:
+            edits += ["--edit", f"track:{ordinal}", *changes]
+    if edits:
+        worker.encoder.remux_edit_headers(job_id, [binary, "--normalize-language-ietf", "off",
+                                                  str(path), *edits])
+
+
+def packet_errors(retained: list[dict], before: list[tuple[int, str]],
+                  after: list[tuple[int, str]]) -> list[str]:
+    streams = [s for s in retained if s["codec_type"] != "attachment"]
+    if len(before) != len(streams) or len(after) != len(streams):
+        return ["Retained packet digest count differs."]
+    errors = []
+    for stream, expected, actual in zip(streams, before, after):
+        if expected != actual:
+            label = f"stream #{stream['index']} ({stream['codec_type']}/{stream.get('codec_name', '?')})"
+            errors.append(f"Retained packet sequence differs for {label}: "
+                          f"{expected[0]} vs {actual[0]} packets; "
+                          f"SHA-256 {expected[1][:16]} vs {actual[1][:16]}.")
+    return errors
+
+
 def comparable_tags(tags: dict | None, *, container: bool = False) -> dict:
     return {key.lower(): value for key, value in (tags or {}).items()
             if statistics_name(key) not in MKV_STATISTICS_TAGS
@@ -135,9 +199,11 @@ def metadata_errors(source: dict, output: dict, retained: list[dict],
                       "color_range", "max_content_light", "max_frame_light")
         for old, new in zip(kept_tracks, new_tracks):
             props, actual_props = old.get("properties", {}), new.get("properties", {})
-            if old["type"] != new["type"] or old.get("codec") != new.get("codec") or any(
-                    key in props and props[key] != actual_props.get(key) for key in properties):
-                errors.append(f"Matroska track metadata changed for track ID {old['id']}.")
+            changed = [key for key in properties if key in props and props[key] != actual_props.get(key)]
+            if old["type"] != new["type"] or old.get("codec") != new.get("codec"):
+                changed.append("type/codec")
+            if changed:
+                errors.append(f"Matroska track metadata changed for track ID {old['id']}: {', '.join(changed)}.")
     attachments = lambda value: [(a.get("file_name"), a.get("content_type"), a.get("size"),
                                   a.get("description")) for a in value.get("attachments", [])]
     if attachments(mkv_source) != attachments(mkv_output):
@@ -213,36 +279,60 @@ def execute_subtitle_cleanup(worker: RealEncoderWorker, job: QueueJob, entry) ->
         if "Preserve A/V" in worker.catalog.find(job.media_id, job.scope).tags:
             raise Conflict("Preserve A/V protection was applied during cleanup.")
 
-    check_original()
-    output = worker.encoder.remux_subtitles(job, source, command,
-                                            lambda p, elapsed: worker._report_progress(job.id, p, elapsed))
-    if not queue.set_real_validating(job.id, str(output.final_path)):
-        raise EncodingCancelled("Subtitle cleanup stopped before validation.")
-    dst = raw_probe(ffprobe, output.partial_path)
-    out_mkv = identify(worker.mkvmerge_binary, output.partial_path)
-    errors = metadata_errors(raw, dst, retained, mkv, out_mkv, kept_tracks)
     def check_cancelled():
         if worker._stop.is_set() or worker.cancelled_by_request(job.id):
             raise EncodingCancelled("Subtitle cleanup stopped during lossless verification.")
 
-    if not errors:
-        before = worker.encoder.remux_packet_hashes(job.id, ffprobe, source, retained)
-        after = worker.encoder.remux_packet_hashes(job.id, ffprobe, output.partial_path, dst["streams"])
-        if before != after:
-            errors.append("One or more retained video, audio or subtitle packet sequences differ.")
-    if not errors:
-        # ffprobe cannot expose every opaque Matroska extension byte. Audit the
-        # actual dvcC/dvvC mappings, mastering metadata and BlockAdditional
-        # contents, including any external-to-bitstream DV enhancement data.
-        uids = [t.get("properties", {}).get("uid") for t in kept_tracks]
-        if any(not isinstance(uid, int) or uid <= 0 for uid in uids):
-            raise Conflict("Missing stable Matroska TrackUID for lossless validation.")
-        source_extensions = inspect_extensions(source, check_cancelled)
-        output_extensions = inspect_extensions(output.partial_path, check_cancelled)
-        errors.extend(extension_errors(source_extensions, output_extensions, uids))
-    if errors:
-        queue.record_validation_errors(job.id, errors)
-        raise Conflict("Lossless validation failed: " + "; ".join(errors))
+    uids = [t.get("properties", {}).get("uid") for t in kept_tracks]
+    if any(not isinstance(uid, int) or uid <= 0 for uid in uids):
+        raise Conflict("Missing stable Matroska TrackUID for lossless validation.")
+    check_original()
+    check_cancelled()
+    before = worker.encoder.remux_packet_hashes(job.id, ffprobe, source, retained)
+    source_extensions = inspect_extensions(source, check_cancelled)
+    attempts = []
+    validating = False
+    # FFmpeg avoids the HEVC NAL rewrites observed with mkvmerge. Both engines
+    # must pass exactly the same validation; failed candidates never reach swap.
+    for engine, args in (
+        ("FFmpeg", ffmpeg_plan(worker.encoder.binary, source, retained)),
+        ("MKVToolNix", command),
+    ):
+        check_original()
+        check_cancelled()
+        try:
+            output = worker.encoder.remux_subtitles(job, source, args,
+                                                    lambda p, elapsed: worker._report_progress(job.id, p, elapsed))
+            if not validating:
+                if not queue.set_real_validating(job.id, str(output.final_path)):
+                    raise EncodingCancelled("Subtitle cleanup stopped before validation.")
+                validating = True
+            check_cancelled()
+            out_mkv = identify(worker.mkvmerge_binary, output.partial_path)
+            if engine == "FFmpeg":
+                restore_track_headers(worker, job.id, output.partial_path, kept_tracks, out_mkv)
+                out_mkv = identify(worker.mkvmerge_binary, output.partial_path)
+            dst = raw_probe(ffprobe, output.partial_path)
+            errors = metadata_errors(raw, dst, retained, mkv, out_mkv, kept_tracks)
+            if not errors:
+                after = worker.encoder.remux_packet_hashes(job.id, ffprobe, output.partial_path, dst["streams"])
+                errors.extend(packet_errors(retained, before, after))
+            if not errors:
+                errors.extend(extension_errors(source_extensions,
+                              inspect_extensions(output.partial_path, check_cancelled), uids))
+            if errors:
+                raise Conflict("; ".join(errors))
+        except (Conflict, FFmpegError) as error:
+            check_cancelled()
+            attempts.append(f"{engine}: {error}")
+            log.warning("Subtitle cleanup candidate rejected for %s: %s", job.id, attempts[-1])
+            # remux_subtitles clears the previous candidate before another run.
+            continue
+        break
+    else:
+        if validating:
+            queue.record_validation_errors(job.id, attempts)
+        raise Conflict("Lossless validation failed: " + "; ".join(attempts))
     check_original()
     if worker._stop.is_set() or worker.cancelled_by_request(job.id):
         raise EncodingCancelled("Subtitle cleanup stopped before replacement.")
@@ -269,6 +359,9 @@ def execute_subtitle_cleanup(worker: RealEncoderWorker, job: QueueJob, entry) ->
     except Exception:
         log.exception("Verified subtitle replacement completed but inventory refresh failed")
         notes.append("Source replaced and verified; rescan to refresh the subtitle inventory.")
+    notes.append(f"Validated remux engine: {engine}.")
+    if attempts:
+        notes.extend(f"Fallback after rejected candidate: {reason}" for reason in attempts)
     notes.append(f"Lossless subtitle cleanup: {job.subtitle_removed_count} removed, {len(job.subtitle_keep_indices)} kept.")
     completed = worker._persist("record the completed remux", lambda: queue.complete_real_job(
         job.id, str(source), final_identity[2], source_replaced=True, notes=notes))

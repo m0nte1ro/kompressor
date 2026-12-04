@@ -304,3 +304,69 @@ def test_hdr_extension_failure_preserves_original(library, monkeypatch):
         assert "Dolby Vision configuration changed" in result.error_message
         assert target.read_bytes() == before
         assert not list(target.parent.glob(".*.kompressor-*"))
+
+
+def test_ffmpeg_plan_maps_only_retained_streams_and_never_encodes():
+    from app.workers.subtitle_remux import ffmpeg_plan, packet_errors
+    streams = [{"index": 0, "codec_type": "video", "codec_name": "hevc"},
+               {"index": 2, "codec_type": "subtitle", "codec_name": "subrip",
+                "disposition": {"default": 1, "forced": 1}},
+               {"index": 6, "codec_type": "attachment"}]
+    command = ffmpeg_plan("ffmpeg", Path("/film.mkv"), streams)
+    assert [command[i+1] for i, x in enumerate(command) if x == "-map"] == ["0:0", "0:2", "0:6"]
+    assert command[command.index("-c")+1] == "copy"
+    assert command[command.index("-fflags")+1] == "-autobsf"
+    assert command[command.index("-disposition:1")+1] == "default+forced"
+    errors = packet_errors(streams, [(2, "a"), (3, "b")], [(2, "x"), (3, "b")])
+    assert len(errors) == 1 and "stream #0 (video/hevc)" in errors[0]
+
+
+def test_ffmpeg_primary_can_succeed_without_mkvmerge_remux(library, monkeypatch):
+    from app.workers.ffmpeg import FFmpegEncoder
+    config, target = library
+    # No complex chapter/attachment mapping in this regression, as in the
+    # user's failing HEVC/AAC/SRT WEB-DL. Use real mux/packet/UID audits.
+    simple = target.with_name("simple.mkv")
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(target), "-map", "0:v",
+                    "-map", "0:a", "-map", "0:s", "-map_chapters", "-1",
+                    "-c", "copy", str(simple)], check=True)
+    os.replace(simple, target)
+    calls = []
+    run = FFmpegEncoder.remux_subtitles
+    def observe(self, job, source, command, progress):
+        calls.append(command[0])
+        return run(self, job, source, command, progress)
+    monkeypatch.setattr(FFmpegEncoder, "remux_subtitles", observe)
+    with acquire_lane(config.database_path, "remux"), TestClient(create_app(config=config)) as client:
+        assert scan(client).json()["state"] == "completed"
+        item, plan = preview(client)
+        response = client.post("/api/subtitle-cleanup", json=payload(item, plan, [plan["tracks"][0]["index"]]))
+        assert response.status_code == 201, response.text
+        result = run_job(config, response.json()["id"])
+        assert result.status == "completed", (result.error_message, result.validation_errors)
+        assert calls == [config.ffmpeg_binary], calls
+        assert len(preview(client)[1]["tracks"]) == 1
+
+
+def test_rejected_ffmpeg_candidate_falls_back_to_mkvtoolnix(library, monkeypatch):
+    from app.workers import subtitle_remux
+    from app.workers.ffmpeg import FFmpegEncoder
+    config, target = library
+    calls = []
+    run = FFmpegEncoder.remux_subtitles
+    def observe(self, job, source, command, progress):
+        calls.append(command[0])
+        return run(self, job, source, command, progress)
+    monkeypatch.setattr(FFmpegEncoder, "remux_subtitles", observe)
+    def reject(*args):
+        raise Conflict("Injected FFmpeg metadata mismatch")
+    monkeypatch.setattr(subtitle_remux, "restore_track_headers", reject)
+    with acquire_lane(config.database_path, "remux"), TestClient(create_app(config=config)) as client:
+        assert scan(client).json()["state"] == "completed"
+        item, plan = preview(client)
+        response = client.post("/api/subtitle-cleanup", json=payload(item, plan, [plan["tracks"][0]["index"]]))
+        assert response.status_code == 201, response.text
+        result = run_job(config, response.json()["id"])
+        assert result.status == "completed", (result.error_message, result.validation_errors)
+        assert calls == [config.ffmpeg_binary, config.mkvmerge_binary]
+        assert len(preview(client)[1]["tracks"]) == 1

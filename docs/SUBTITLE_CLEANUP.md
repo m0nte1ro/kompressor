@@ -45,8 +45,13 @@ the final journalled source swap is not stoppable from the UI.
 The UI passes FFprobe stream indices plus the inventory revision; only a strict
 subset of the actual subtitle indices is accepted. An empty subset requires
 explicit confirmation. The worker repeats policy and source checks, probes the
-source, identifies MKVToolNix track IDs, checks stream ordering, and runs
-`mkvmerge` using an explicit subtitle selection and preserved track order.
+source, identifies MKVToolNix track IDs and checks stream ordering. FFmpeg
+stream copy is attempted first with explicit maps, timestamps and dispositions,
+and automatic bitstream filters disabled. mkvpropedit restores original TrackUIDs
+and extended language tags on the temporary candidate where needed. If muxing or
+any validation fails, discard that candidate and retry once with MKVToolNix
+using explicit subtitle selection and preserved track order. Both candidates
+must pass the same checks; the original is never edited by either engine.
 There is no decode/encode of retained tracks during remux. FFprobe may decode
 a small sample for metadata, and FFprobe hashes the retained input packets
 directly without decoding/re-encoding during verification. MKVToolNix warnings
@@ -61,7 +66,9 @@ each BlockAdditional payload bound to its block/track. This covers opaque
 extension bytes that streamhash does not expose. No DV profile conversion,
 tone mapping, EL removal, or RPU rewriting is performed. Verify chapters and attachments,
 including attachment byte digests. Muxer statistics and creation timestamps
-may be regenerated. Any disagreement fails closed. SourceReplacer stages a
+may be regenerated. A rejected candidate is logged with its engine and specific stream or metadata
+mismatch; if neither engine passes, the job fails closed. A successful fallback
+is recorded in History notes. SourceReplacer stages a
 verified copy on the source filesystem, compares the full copy digest and
 journalled rename/rollback, validates metadata again at the actual source
 path, and only then removes the original backup. A new inventory revision is
