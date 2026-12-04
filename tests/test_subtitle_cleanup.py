@@ -44,7 +44,9 @@ def library(tmp_path):
     command += ["-f", "ffmetadata", "-i", str(chapters),
                 "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:s", "-map", "4:s", "-map", "5:s",
                 "-map_metadata", "6", "-map_chapters", "6",
-                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-color_primaries", "bt709",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709",
+                "-color_range", "tv", "-color_primaries", "bt709",
                 "-color_trc", "bt709", "-colorspace", "bt709",
                 "-c:a", "aac", "-c:s", "srt",
                 "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=por",
@@ -92,7 +94,7 @@ def test_real_remux_preserves_video_audio_subtitles_flags_attachments_chapters_a
     with acquire_lane(config.database_path, "remux"), TestClient(create_app(config=config)) as client:
         assert scan(client).json()["state"] == "completed"
         item, plan = preview(client)
-        assert plan["eligible"], plan["reasons"]
+        assert plan["eligible"], (plan["reasons"], item.get("hdr"), original["streams"][0])
         assert len(plan["tracks"]) == 3
         assert 'id="subtitles-dialog"' in client.get("/movies").text
         assert 'data-subtitles' in client.get("/movies").text

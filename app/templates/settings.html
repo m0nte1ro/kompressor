@@ -58,7 +58,7 @@
     <label class="field">Timezone
       <input name="timezone" value="{{ worker_controls.timezone }}" maxlength="100" placeholder="Europe/Lisbon">
     </label>
-    {% for backend, heading in ([('cpu', 'CPU'), ('gpu', 'GPU'), ('remux', 'Remux')] if 'remux' in worker_controls.lanes else [('cpu', 'CPU'), ('gpu', 'GPU')]) %}
+    {% for backend, heading in ([('cpu', 'CPU'), ('gpu', 'GPU'), ('remux', 'Remux')] if worker_controls is mapping and worker_controls.lanes is mapping and 'remux' in worker_controls.lanes else [('cpu', 'CPU'), ('gpu', 'GPU')]) %}
     {% set lane = worker_controls.lanes[backend] %}
     <fieldset class="worker-schedule-lane">
       <legend>{{ heading }}</legend>
