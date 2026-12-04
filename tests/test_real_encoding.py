@@ -1368,7 +1368,11 @@ def test_filesystem_enqueue_returns_runtime_error_when_encoder_prerequisites_fai
             "preset_id": "movie-streaming-quality"})
         assert response.status_code == 422
         assert "Real encoding is unavailable" in response.json()["detail"]
+        # The runtime endpoint also probes the independent VMAF tool.
+        # This test's fake Popen is for the encoder process, not tool listings.
+        monkeypatch.setattr(processor.analysis, "vmaf_available", lambda: False)
         diagnostics = client.get("/api/settings/runtime").json()
+        assert diagnostics["vmaf_available"] is False
         assert diagnostics["encoding_enabled"] is False
         assert diagnostics["workspace_root"] == str(tmp_path / "workspace")
         lanes = {lane["backend"]: lane for lane in client.get("/api/queue").json()["lanes"]}
