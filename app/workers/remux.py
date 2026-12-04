@@ -1,11 +1,4 @@
-"""Independent lossless-remux service foundation.
-
-There are intentionally no media-mutating job types in this release. Future
-subtitle/audio operations must register durable jobs with cross-lane source
-guards and replacement recovery before enabling writes to media. This process
-owns only the remux lane, never starts/recover CPU/GPU encoding jobs, and
-requires neither libx265 nor GPU access.
-"""
+"""Dedicated remux worker: same durable scheduler, only the remux lane."""
 from __future__ import annotations
 
 import logging
@@ -45,7 +38,7 @@ def remux_status(database_path: Path, mkvmerge_binary: str, *, filesystem: bool)
     installed = shutil.which(mkvmerge_binary) is not None if filesystem else None
     running = filesystem and lane_is_owned(database_path, "remux")
     return {"mkvmerge_binary": mkvmerge_binary, "mkvmerge_available": installed,
-            "running": running, "accepting_jobs": False,
+            "running": running, "accepting_jobs": bool(running and installed),
             "state": "idle" if running else "stopped" if filesystem else "disabled"}
 
 
@@ -70,8 +63,22 @@ def run_remux_worker(config: Settings, stopping: Event | None = None) -> int:
         return 4
     with lane:
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-        log.info("Remux worker ready; no remux job types enabled yet.")
-        # Deliberately idle until a guarded, durable remux job type is introduced.
-        stopping.wait()
+        if stopping.is_set():
+            return 0
+        from app.container import build_media_processor
+        processor = build_media_processor(config, process_role="worker", worker_backend="remux")
+        worker = processor.queue.worker
+        if not worker.enabled:
+            log.error("%s", worker.unavailable_reason or "Remux worker unavailable.")
+            return 3
+        worker.start()
+        log.info("Remux worker ready; accepting subtitle cleanup jobs.")
+        try:
+            while not stopping.wait(1.0):
+                worker.wake()
+        finally:
+            worker.shutdown()
+            if processor.discovery:
+                processor.discovery.close()
         log.info("Remux worker stopped.")
     return 0

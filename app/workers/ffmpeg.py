@@ -340,7 +340,7 @@ class FFmpegEncoder:
         command.extend(["-f", "matroska", str(partial_path)])
         return command
 
-    def packet_hashes(self, job_id: str, path: Path, selectors: list[str]) -> list[str]:
+    def packet_hashes(self, job_id: str, path: Path, selectors: list[str], *, allowed_kinds: str = "a") -> list[str]:
         """SHA-256 of each selected stream's packet data, read without decoding.
 
         A stream-copied track produces identical packets, so equal hashes prove the
@@ -360,15 +360,15 @@ class FFmpegEncoder:
             raise FFmpegError(f"Audio verification failed: {stderr.strip()[-2000:]}", returncode)
         hashes: dict[int, str] = {}
         for line in stdout.splitlines():
-            match = re.fullmatch(r"(\d+),a,SHA256=([0-9a-f]{64})", line.strip())
-            if match:
-                hashes[int(match[1])] = match[2]
+            match = re.fullmatch(r"(\d+),([vas]),SHA256=([0-9a-f]{64})", line.strip())
+            if match and match[2] in allowed_kinds:
+                hashes[int(match[1])] = match[3]
         if sorted(hashes) != list(range(len(selectors))):
             raise FFmpegError("Audio verification returned an unexpected hash report.")
         return [hashes[index] for index in range(len(selectors))]
 
     def _run_owned(self, job_id: str, command: list[str], what: str,
-                   stopped: str) -> tuple[str, str, int]:
+                   stopped: str, progress_callback: Callable[[float, float], None] | None = None) -> tuple[str, str, int]:
         """Run a helper ffmpeg owned like an encode: Stop & Skip, shutdown and the
         stall watchdog end it. The command must write -progress to stdout."""
         try:
@@ -384,6 +384,7 @@ class FFmpegEncoder:
             self._terminate(process)
             raise EncodingCancelled(stopped)
         assert process.stdout is not None and process.stderr is not None
+        started = monotonic()
         stdout: list[str] = []
         stderr: list[str] = []
         errors = process.stderr
@@ -394,6 +395,12 @@ class FFmpegEncoder:
             for line in process.stdout:
                 stdout.append(line)
                 watch.feed(line)
+                if progress_callback is not None:
+                    match = re.fullmatch(r"#GUI#progress\s+(\d+)%", line.strip())
+                    if match:
+                        percent = int(match[1])
+                        watch.feed(f"frame={percent}")
+                        progress_callback(float(percent), monotonic() - started)
             process.wait()
             reader.join()
         finally:
@@ -409,6 +416,19 @@ class FFmpegEncoder:
             raise FFmpegError(f"ffmpeg made no progress for {self.stall_seconds / 60:g} minutes "
                               f"while trying to {what}, and was stopped.", process.returncode)
         return "".join(stdout), "".join(stderr), process.returncode
+
+    def remux_subtitles(self, job: QueueJob, source_path: Path, command: list[str],
+                        progress_callback: Callable[[float, float], None]) -> FFmpegOutput:
+        partial, final = self.paths(job, source_path)
+        partial.unlink(missing_ok=True)
+        final.unlink(missing_ok=True)
+        stdout, stderr, code = self._run_owned(
+            job.id, [str(partial) if arg == "{output}" else arg for arg in command], "remux subtitles",
+            "Subtitle remux was stopped.", progress_callback=progress_callback)
+        # mkvmerge exit 1 denotes warnings, not a fully clean result. Fail closed.
+        if code != 0:
+            raise FFmpegError(f"MKVToolNix remux failed or warned ({code}): {(stderr + stdout)[-2000:]}", code)
+        return FFmpegOutput(partial, final, code, stderr)
 
     def decode_errors(self, job_id: str, path: Path, *, encoded_frames: int | None = None,
                       source_frames: int | None = None) -> list[str]:

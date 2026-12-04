@@ -1,7 +1,8 @@
 """Central adapter selection: seed simulation or read-only filesystem discovery."""
 from pathlib import Path
 from typing import Literal
-from app.services.encoding_runtime import capability_status
+from app.services.encoding_runtime import capability_status, roots_overlap_workspace
+from app.workers.remux import remux_preflight, remux_status
 
 from app.config import Settings
 from app.models.preferences import LibraryPaths, WorkerSettings
@@ -40,7 +41,7 @@ def build_media_processor(config: Settings, database_path: Path | None = None, *
                           media: MediaRepository | None = None,
                           initial_presets: list[CompressionPreset] | None = None,
                           process_role: Literal["web", "worker"] = "web",
-                          worker_backend: Literal["cpu", "gpu"] = "cpu") -> MediaProcessor:
+                          worker_backend: Literal["cpu", "gpu", "remux"] = "cpu") -> MediaProcessor:
     db_path = database_path if database_path is not None else config.database_path
     defaults = LibraryPaths(movies_path=str(config.movies_root) if config.movies_root else "",
                             shows_path=str(config.shows_root) if config.shows_root else "",
@@ -59,10 +60,17 @@ def build_media_processor(config: Settings, database_path: Path | None = None, *
         def roots() -> dict[str, Path]:
             return configured_roots(preferences.get_library_paths(), db_path)
         roots()
-        runtime_backends = frozenset({"cpu", "gpu"}) if process_role == "web" else frozenset({worker_backend})
+        runtime_backends = (frozenset({"cpu", "gpu"}) if process_role == "web" else
+                            frozenset() if worker_backend == "remux" else frozenset({worker_backend}))
         runtime = capability_status(
             config.ffmpeg_binary, config.ffprobe_binary, config.workspace_root,
             roots(), config.gpu_device, runtime_backends)
+        if process_role == "worker" and worker_backend == "remux":
+            reason = remux_preflight(config)
+            if roots_overlap_workspace(config.workspace_root, roots()):
+                reason = "Workspace and media roots must not overlap."
+            runtime.update(supported_backends=[] if reason else ["remux"],
+                           available=not reason, unavailable_reason=reason, remux_unavailable_reason=reason)
         ffprobe = FFprobeService(config.ffprobe_binary, config.ffprobe_timeout)
         source = FilesystemObservationSource(inventory_repository, roots)
         supported = frozenset(runtime.get("supported_backends") or (["cpu"] if runtime.get("available") else []))
@@ -81,7 +89,9 @@ def build_media_processor(config: Settings, database_path: Path | None = None, *
             capabilities={"cpu": CPUEncodeCapability(), "gpu": GPUEncodeCapability()},
             probe=ffprobe,
         )
+        worker.mkvmerge_binary = config.mkvmerge_binary
         if process_role == "web":
+            worker.remux_available = lambda: remux_status(db_path, config.mkvmerge_binary, filesystem=True)["accepting_jobs"]
             # The GPU service may start after the WebUI (e.g. render node/driver
             # still coming up after LXC boot). Refresh capabilities on demand
             # rather than freezing a boot-time failure until the web restarts.

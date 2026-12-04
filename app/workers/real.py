@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from app.services.ffprobe import TechnicalProbe
 
 
-Backend = Literal["cpu", "gpu"]
+Backend = Literal["cpu", "gpu", "remux"]
 T = TypeVar("T")
 PERSIST_ATTEMPTS = 5
 # A finished root listing is reused for this long.
@@ -119,7 +119,7 @@ class RealEncoderWorker:
 
     filesystem_mode = True
     execution_mode = "real"
-    external_backends = frozenset({"cpu", "gpu"})
+    external_backends = frozenset({"cpu", "gpu", "remux"})
 
     def __init__(self, *, backend: Backend | None, supported_backends: set[str] | frozenset[str],
                  unavailable_reason: str | None, encoder: FFmpegEncoder,
@@ -142,6 +142,8 @@ class RealEncoderWorker:
         self.capabilities = capabilities
         self.probe = probe
         self.replacer = replacer or SourceReplacer()
+        self.mkvmerge_binary = "mkvmerge"
+        self.remux_available = None
         self.queue: QueueService | None = None
         self._stop = Event()
         self._wake = Event()
@@ -226,7 +228,11 @@ class RealEncoderWorker:
         replacement is replacement_check() for a replace job, gathered before the
         caller opened a transaction; without it the check runs here, on the disk.
         """
-        reasons = self._capability(job.backend).reasons(item, job)
+        if job.kind == "subtitle_cleanup":
+            from app.services.subtitles import subtitle_reasons
+            reasons = subtitle_reasons(item, [], job.subtitle_keep_indices)
+        else:
+            reasons = self._capability(job.backend).reasons(item, job)
         reference = job.source_reference
         revision_id = item.revision_id
         if reference is not None and revision_id is not None and revision_id == reference.revision_id:
@@ -279,7 +285,15 @@ class RealEncoderWorker:
         rolled back to the original. Unknown states are left untouched.
         """
         assert job.replacement is not None
-        return self.replacer.resolve(job.replacement, finalize=True)
+        outcome, detail = self.replacer.resolve(job.replacement, finalize=True)
+        if outcome == "replaced" and job.kind == "subtitle_cleanup":
+            from app.workers.subtitle_remux import refresh_inventory
+            try:
+                refresh_inventory(self, job, job.replacement)
+            except Exception:
+                log.exception("Remux recovery could not refresh inventory; rescan the library")
+                detail += " Inventory refresh failed; rescan the library."
+        return outcome, detail
 
     def capture_source_reference(self, item: Movie | Episode) -> SourceReference | None:
         if item.revision_id is None:
@@ -482,6 +496,11 @@ class RealEncoderWorker:
         if catalog is None:
             raise RuntimeError("Real worker catalog is not bound.")
         entry = catalog.find(job.media_id, job.scope)
+        if job.kind == "subtitle_cleanup":
+            from app.workers.subtitle_remux import execute_subtitle_cleanup
+            execute_subtitle_cleanup(self, job, entry)
+            return
+        assert job.preset is not None
         result = catalog.evaluate(entry, job.preset, job.requested_preserve_audio, job.preserve_subtitles_and_metadata,
                                   job.chosen_video_bitrate)
         if not result.eligible:

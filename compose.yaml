@@ -89,13 +89,6 @@ services:
   worker-remux:
     <<: *worker
     command: ["python", "-m", "app.worker_main", "remux"]
-    # No destructive remux job type is exposed in this release. Keep the
-    # library read-only in this service until guarded replacement is integrated.
-    volumes:
-      - *data
-      - <<: *media
-        read_only: true
-      - *workspace
     healthcheck:
       test: ["CMD", "python", "-m", "app.worker_main", "--health", "remux"]
       <<: *worker-health
