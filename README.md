@@ -12,10 +12,11 @@ real-media validation assumptions.
 Docker Compose builds one local image containing Python, FFmpeg/FFprobe,
 MKVToolNix and Intel VA-API userspace dependencies. It runs separate containers
 for the WebUI, CPU worker, optional GPU worker and dedicated remux worker.
-The remux process owns its own lane and reports readiness in Settings; it is
-intentionally idle until subtitle/audio job types are implemented. It does not
-modify media. Existing encoding jobs, presets, tags and history use the same
-shared SQLite database and workspace; no schema migration is required.
+The remux process owns its own lane and reports readiness in Settings. It
+runs lossless subtitle cleanup (MKVToolNix, no video/audio encoding) through
+the shared durable Queue and History. Existing encoding jobs, presets, tags
+and history use the same shared SQLite database and workspace. No SQL schema
+migration is required; job JSON gains a backward-compatible kind field.
 
 Copy `.env.docker.example` to `.env.docker`, set the actual LXC paths and numeric
 UID/GID, and create the data directory and workspace `jobs/` directory. For
@@ -39,6 +40,31 @@ rollback and operations guide](docs/DOCKER_DEPLOYMENT.md) before launching Docke
 Stop and disable the old workers first; preserve database and absolute media/
 workspace paths. Keep the old installation until the new one is verified. The
 native deployment below remains supported for development and rollback.
+
+## Lossless subtitle track cleanup
+
+In Movies or a series' episode list (including cartoons), click the **CC**
+button immediately before Policy / tags. The count is the number of embedded
+subtitle tracks; zero and unknown counts are disabled. The modal lists stream
+index, language, codec, name and Default/Forced/SDH flags. Checked tracks stay;
+unchecked tracks are removed. All start checked. Use the header checkbox or
+**Keep English + Portuguese** (language tags, including PT-PT/PT-BR), search,
+review the selection and confirm removal.
+
+The dedicated remux worker runs MKVToolNix, copies every video and audio track
+and retains only the selected subtitles. No preset, minimum saving, CPU encode
+or GPU is needed. It validates retained stream SHA-256 hashes, metadata, chapter
+and attachment inventory before using the existing journalled source replacement.
+Results appear in the Remux Queue and History. The new inventory revision keeps
+the same file identity and semantic tags; open the file again in your player
+and refresh Jellyfin metadata if needed. External subtitles are unchanged.
+
+Initially supports probed SDR MKVs and explicitly confirmed static HDR10 only.
+Dolby Vision (including P7 FEL/MEL), HDR10+, HLG, uncertain HDR, hardlinks,
+unknown metadata, non-MKV files and Preserve A/V are refused. Seed mode is
+read-only for subtitle cleanup. See [subtitle cleanup safety, API, worker
+operations and validation](docs/SUBTITLE_CLEANUP.md). The workspace and media
+filesystems must have enough space for full-size copies; this is I/O-bound.
 
 ## Run locally
 

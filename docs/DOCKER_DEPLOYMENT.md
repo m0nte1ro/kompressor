@@ -14,14 +14,14 @@ required media mounts and GPU render node to that LXC first.
 | `web` | FastAPI, discovery, eligibility, settings and History analysis |
 | `worker-cpu` | Existing CPU/libx265 jobs |
 | `worker-gpu` | Existing Intel VA-API jobs (optional GPU profile) |
-| `worker-remux` | Independent, locked MKVToolNix worker lifecycle; idle until a guarded remux job type is added |
+| `worker-remux` | Independent MKVToolNix lane for guarded subtitle cleanup |
 
 The remux service checks its tools and workspace, owns its own kernel lock and
-reports liveness in Settings and `/api/settings/runtime`. It does not claim
-encoding jobs, perform subtitle/audio edits, or write to media in this release.
-The upcoming subtitle/audio features must add durable dispatch, source guards,
-validation, and replacement recovery before enabling remux writes. The two
-existing encoder lanes, presets, Queue/History and SQLite schema are unchanged.
+reports liveness in Settings and `/api/settings/runtime`. It claims only subtitle
+cleanup jobs, never CPU/GPU encoding jobs. It uses the same durable Queue,
+source guards and replacement journal; see [subtitle cleanup](SUBTITLE_CLEANUP.md).
+Audio-only track management is deferred. SQLite SQL schema is unchanged, with
+new JSON fields for job type and remux settings; older versions cannot read new remux jobs.
 
 Each service has its own init process and healthcheck. The web healthcheck uses
 `/healthz`; worker healthchecks check the kernel-held lane lock (liveness,
@@ -35,8 +35,8 @@ SMB/NFS or share it between hosts.
 The WebUI currently checks real write eligibility and performs a VA-API smoke
 test; therefore the web media mount remains read-write, and the optional GPU
 overlay exposes the render node to web as well as the GPU worker. Only the GPU
-worker runs queued GPU encodes. CPU/remux do not receive the device. Remux media
-is read-only until its guarded write workflow is implemented.
+worker runs queued GPU encodes. CPU/remux do not receive the device. The remux
+worker now needs read-write media mounts for validated source replacement.
 
 ## Fresh installation
 
@@ -108,7 +108,7 @@ pretending to run VMAF. Compare screenshots and normal encoding are separate.
 Do not uninstall the existing deployment until Docker has passed smoke tests.
 Use an SSH session on the LXC; no command here runs on Proxmox automatically.
 
-1. Pause both encoding lanes in the WebUI. Let active jobs finish if possible;
+1. Pause all lanes in the WebUI. Let active jobs finish if possible;
    otherwise the existing shutdown/recovery path can requeue interrupted work.
    Check History for any unresolved source replacement. Record the current
    database filename, library roots, workspace, service account, port and
@@ -184,9 +184,10 @@ Use an SSH session on the LXC; no command here runs on Proxmox automatically.
 
 Stop the Compose project first (`down`, not `down -v`). Re-enable the old units
 and point them at the verified current database/workspace if compatible.
-This release does not change the job schema; nevertheless use the pre-migration
-snapshot if rolling back an incompatible future version, and remember that a
-snapshot does not undo media modifications already completed. Do not restore an
+This release preserves the SQL schema but older application versions cannot
+read new remux job JSON. Use the pre-upgrade snapshot for an incompatible
+rollback, and remember that a snapshot does not undo media modifications
+already completed; rescan the library after rollback. Do not restore an
 old database over a live writer. Keep the original paths and service config.
 
 ## Daily operations
@@ -210,7 +211,7 @@ docker compose --env-file .env.docker down
 Restarting web does not restart workers. Restarting one worker stops only that
 worker's processes; interrupted encodes are recovered by its own lane on startup.
 A lane's lock prevents duplicate recovery/claims while another owner holds it.
-The app's existing Pause/Quiet Hours controls are still for CPU/GPU encoding;
+The app's Pause/Quiet Hours controls include the remux lane in filesystem mode;
 container restarts are operator actions, not UI buttons. A healthcheck is
 liveness only; consult logs, Queue and runtime for a stuck encode.
 
