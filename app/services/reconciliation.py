@@ -35,7 +35,15 @@ class ReconciliationService:
         are the only writers of a root's files and run one at a time; the sequence
         re-check inside the transaction rejects one that raced this scan.
         """
-        state = self.repository.root_state(snapshot.root_id, snapshot.files if snapshot.status != "complete" else None)
+        if snapshot.show_id is not None:
+            from app.services.filesystem_scanner import series_identity
+            if any(item.scope != "show" or series_identity(item.root_id, item.relative_path) != snapshot.show_id
+                   for item in snapshot.files):
+                raise Conflict("Series scan contains observations outside its target.")
+            state = self.repository.root_state(snapshot.root_id,
+                snapshot.files if snapshot.status != "complete" else None, show_id=snapshot.show_id)
+        else:
+            state = self.repository.root_state(snapshot.root_id, snapshot.files if snapshot.status != "complete" else None)
         loaded = state.scan_sequences.get(snapshot.root_id, 0)
         if snapshot.sequence <= loaded:
             raise Conflict("Stale or already applied scan sequence.")

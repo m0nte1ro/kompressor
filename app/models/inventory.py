@@ -64,6 +64,8 @@ class ScanSnapshot(BaseModel):
     # Monotonically increasing per root; incomplete scans consume a sequence too.
     sequence: int = Field(ge=1)
     status: Literal["complete", "partial", "unavailable"]
+    # A complete series scan is complete only for this show, never the entire root.
+    show_id: str | None = None
     files: list[FileObservation] = Field(default_factory=list)
 
     @model_validator(mode="after")

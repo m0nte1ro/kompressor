@@ -22,7 +22,7 @@ class InventoryRepository(Protocol):
               file_id: str | None = None, path: str | None = None) -> list[LibraryFile]: ...
     def has_present_files(self, root_id: str) -> bool: ...
     def scan_sequence(self, root_id: str) -> int: ...
-    def root_state(self, root_id: str, candidates=None) -> InventoryState: ...
+    def root_state(self, root_id: str, candidates=None, *, show_id: str | None = None) -> InventoryState: ...
     def apply(self, state: InventoryState, snapshot: ScanSnapshot, result: ReconciliationResult,
               seen: set[str] | frozenset[str] = frozenset()) -> None: ...
     def get_artifact(self, artifact_id: str) -> OutputArtifact | None: ...
@@ -35,13 +35,8 @@ class InventoryRepository(Protocol):
 def show_identity(record: LibraryFile) -> str | None:
     if record.scope != 'show':
         return None
-    from app.services.filesystem_scanner import EPISODE
-    path = Path(record.relative_path)
-    match = EPISODE.search(path.stem)
-    if match is None:
-        return None
-    name = path.parts[0] if len(path.parts) > 1 else path.stem[:match.start()]
-    return 'filesystem:' + str(uuid5(NAMESPACE_URL, f'{record.root_id}:show:{name}'))
+    from app.services.filesystem_scanner import series_identity
+    return series_identity(record.root_id, record.relative_path)
 
 
 class SQLiteInventoryRepository:
@@ -104,14 +99,14 @@ class SQLiteInventoryRepository:
             return connection.execute('SELECT MAX(sequence) FROM scan_runs WHERE root_id=?',
                                       (root_id,)).fetchone()[0] or 0
 
-    def root_state(self, root_id: str, candidates=None) -> InventoryState:
+    def root_state(self, root_id: str, candidates=None, *, show_id: str | None = None) -> InventoryState:
         with self.database.read() as connection:
             sequence = connection.execute('SELECT MAX(sequence) FROM scan_runs WHERE root_id=?', (root_id,)).fetchone()[0]
             if candidates is None:
-                records = {f.file_id: f for f in self.files(root_id=root_id)}
+                records = {f.file_id: f for f in self.files(root_id=root_id, show_id=show_id)}
             else:
                 records = {f.file_id: f for start in range(0, len(candidates), 400)
-                           for f in self.files(root_id=root_id, candidates=candidates[start:start + 400])}
+                           for f in self.files(root_id=root_id, show_id=show_id, candidates=candidates[start:start + 400])}
             return InventoryState(files=records,
                                   artifacts={a.artifact_id: a for a in self.artifacts(root_id)},
                                   scan_sequences={root_id: sequence or 0})

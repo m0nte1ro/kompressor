@@ -15,8 +15,8 @@ from app.services.ffprobe import FFprobeService, parse_ffprobe
 from app.services.filesystem_scanner import FilesystemScanner
 
 
-def scan(client):
-    response = client.post('/api/library/scan')
+def scan(client, target=None):
+    response = client.post('/api/library/scan', json=target) if target is not None else client.post('/api/library/scan')
     if response.status_code != 202:
         return response
     for _ in range(500):
@@ -348,3 +348,101 @@ def test_movie_without_signalled_scan_type_is_not_blocked(config, monkeypatch):
                                                        'preset_id': 'movie-streaming-quality'}).json()
         assert not any('scan type' in reason for reason in result['reasons'])
         assert any('treated as progressive' in warning for warning in result['warnings'])
+
+
+def test_library_scan_only_walks_selected_root(config, probe, monkeypatch):
+    with TestClient(create_app(config=config)) as client:
+        scan(client)
+        film = config.movies_root / 'New.mkv'
+        episode = config.shows_root / 'Example Show' / 'Season 01' / 'Show_S01E02.mkv'
+        film.write_bytes(b'new film')
+        episode.write_bytes(b'new episode')
+        walked = []
+        walk = os.walk
+        def observed(root, **kwargs):
+            walked.append(Path(root))
+            return walk(root, **kwargs)
+        monkeypatch.setattr(os, 'walk', observed)
+        probe.reset_mock()
+        report = scan(client, {'library': 'movie'}).json()
+        assert report['library'] == 'movie' and len(report['roots']) == 1
+        assert walked == [config.movies_root]
+        assert [call.args[0] for call in probe.call_args_list] == [film]
+        library = client.get('/api/library').json()
+        assert len(library['movies']) == 2 and len(library['shows'][0]['seasons'][0]['episodes']) == 1
+        walked.clear()
+        report = scan(client, {'library': 'show'}).json()
+        assert report['library'] == 'show' and walked == [config.shows_root]
+        assert len(client.get('/api/library').json()['shows'][0]['seasons'][0]['episodes']) == 2
+
+
+def test_series_scan_adds_and_removes_only_selected_episodes(config, probe, monkeypatch):
+    root = config.shows_root
+    sibling = root / 'Other Show'
+    sibling.mkdir()
+    other = sibling / 'Other.S01E01.mkv'
+    other.write_bytes(b'other episode')
+    target = root / 'Example Show'
+    with TestClient(create_app(config=config)) as client:
+        scan(client)
+        library = client.get('/api/library').json()
+        selected, unrelated = library['shows']
+        assert selected['name'] == 'Example Show'
+        previous = selected['seasons'][0]['episodes'][0]
+        Path(previous['path']).unlink()
+        episode = target / 'Season 01' / 'Show_S01E02.mkv'
+        episode.write_bytes(b'new episode')
+        other.unlink()  # Must not mark this unrelated series missing.
+        (config.movies_root / 'Unscanned.mkv').write_bytes(b'film')
+        walked = []
+        walk = os.walk
+        def observed(root, **kwargs):
+            walked.append(Path(root))
+            return walk(root, **kwargs)
+        monkeypatch.setattr(os, 'walk', observed)
+        probe.reset_mock()
+        report = scan(client, {'library': 'show', 'show_id': selected['id']}).json()
+        assert report['state'] == 'completed' and report['show_id'] == selected['id']
+        assert report['roots'][0]['reconciliation']['missing'] == [previous['id']]
+        assert walked == [target]
+        assert [call.args[0] for call in probe.call_args_list] == [episode]
+        library = client.get('/api/library').json()
+        assert len(library['movies']) == 1 and library['shows'][1] == unrelated
+        assert library['shows'][0]['id'] == selected['id']
+        assert library['shows'][0]['seasons'][0]['episodes'][0]['episode'] == 2
+        assert client.post('/api/library/scan', json={'library': 'movie', 'show_id': selected['id']}).status_code == 422
+        assert client.post('/api/library/scan', json={'library': 'show', 'show_id': '../Other Show'}).status_code == 404
+        assert client.post('/api/library/scan', json={'library': 'cartoons', 'show_id': selected['id']}).status_code == 422
+        assert client.post('/api/library/scan', json={'library': 'show', 'path': '/etc'}).status_code == 422
+
+
+def test_flat_series_scan_does_not_descend_into_other_folders(config, probe, monkeypatch):
+    root = config.shows_root
+    flat = root / 'Flat.S01E01.mkv'
+    flat.write_bytes(b'flat episode')
+    with TestClient(create_app(config=config)) as client:
+        scan(client)
+        show = next(s for s in client.get('/api/library').json()['shows'] if s['name'] == 'Flat')
+        new = root / 'Flat.S01E02.mkv'
+        new.write_bytes(b'new episode')
+        unrelated = root / 'Unrelated.S01E01.mkv'
+        unrelated.write_bytes(b'unrelated episode')
+        probe.reset_mock()
+        def unexpected(*args, **kwargs):
+            pytest.fail('A flat series must not walk other folders.')
+        monkeypatch.setattr(os, 'walk', unexpected)
+        report = scan(client, {'library': 'show', 'show_id': show['id']}).json()
+        assert report['roots'][0]['discovered'] == 2
+        assert [call.args[0] for call in probe.call_args_list] == [new]
+
+
+def test_scoped_unavailable_series_preserves_inventory(config, probe):
+    with TestClient(create_app(config=config)) as client:
+        scan(client)
+        show = client.get('/api/library').json()['shows'][0]
+        folder = config.shows_root / 'Example Show'
+        folder.rename(config.shows_root / 'Renamed')
+        report = scan(client, {'library': 'show', 'show_id': show['id']}).json()
+        assert report['roots'][0]['status'] == 'partial'
+        assert not report['roots'][0]['reconciliation']['missing']
+        assert client.get('/api/library').json()['shows'][0] == show

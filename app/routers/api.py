@@ -2,7 +2,7 @@ from app.models.preferences import LibraryPaths
 from typing import Literal
 
 from fastapi import APIRouter, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.dependencies import Processor
 from app.models.queue import SUBTITLES_AND_METADATA, ChosenVideoBitrate
@@ -62,9 +62,23 @@ def evaluate_eligibility(processor: Processor, payload: EligibilityRequest):
     return processor.evaluate_compression(**payload.model_dump())
 
 
+class LibraryScanRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    library: Literal["all", "movie", "show", "cartoons", "cartoons_filmes"] = "all"
+    show_id: str | None = Field(default=None, min_length=1, max_length=200)
+
+    @model_validator(mode="after")
+    def series_scope(self):
+        if self.show_id is not None and self.library not in ("show", "cartoons"):
+            raise ValueError("A series scan requires Shows or Cartoons.")
+        return self
+
+
 @router.post("/api/library/scan", status_code=202)
-def scan_library(processor: Processor):
-    return processor.refresh_library()
+def scan_library(processor: Processor, payload: LibraryScanRequest | None = None):
+    # Existing clients and CLI integrations without a request body still scan all.
+    target = payload or LibraryScanRequest()
+    return processor.refresh_library(target.library, target.show_id)
 
 
 @router.get("/api/library/scan")

@@ -13,6 +13,11 @@ window.addEventListener('remux-completed', () => { remuxDirty = true; });
 async function updateLibrary() {
   // Same-origin Jinja output supplies escaping and policy results. No policy in JS.
   const response = await fetch(window.location.pathname, {headers: {'X-Library-Fragment': '1'}});
+  if (response.status === 404 && $('[data-scan-show]')) {
+    // All episodes can disappear after a successful scoped scan.
+    window.location.assign(document.body.dataset.page === 'cartoons' ? '/cartoons' : '/shows');
+    return;
+  }
   if (!response.ok) throw new Error(`Library update failed (${response.status}).`);
   const page = new DOMParser().parseFromString(await response.text(), 'text/html');
   const tbody = $('#library tbody');
@@ -41,9 +46,11 @@ async function updateLibrary() {
 function showReport(report) {
   const discovered = report.roots.reduce((sum, root) => sum + root.discovered, 0) + (report.phase === 'discovering' ? (report.discovered_so_far || 0) : 0);
   const processed = report.roots.reduce((sum, root) => sum + (root.processed || 0), 0);
+  const names = {all: 'All libraries', movie: 'Movies', show: 'Shows', cartoons: 'Cartoons', cartoons_filmes: 'Cartoons Filmes'};
+  const target = report.show_id ? 'Series' : (names[report.library] || 'Library');
   const text = report.state === 'running'
-    ? `Library scan · ${report.phase} · ${discovered} files discovered · ${processed} checked. Results update automatically.`
-    : `Library scan ${report.state} · ${report.roots.reduce((sum, root) => sum + root.discovered, 0)} files.${report.error ? ` ${report.error}` : ''}`;
+    ? `${target} scan · ${report.phase} · ${discovered} files discovered · ${processed} checked. Results update automatically.`
+    : `${target} scan ${report.state} · ${report.roots.reduce((sum, root) => sum + root.discovered, 0)} files.${report.error ? ` ${report.error}` : ''}`;
   live.hidden = ['idle', 'disabled'].includes(report.state);
   live.textContent = text;
   buttons.forEach(button => { button.disabled = report.state === 'running'; });
@@ -69,7 +76,9 @@ buttons.forEach(button => button.addEventListener('click', async () => {
   buttons.forEach(item => { item.disabled = true; });
   manualScanRequested = true;
   try {
-    showReport(await api('/api/library/scan', {method: 'POST'}));
+    const target = {library: button.dataset.scanLibrary || 'all'};
+    if (button.dataset.scanShow) target.show_id = button.dataset.scanShow;
+    showReport(await api('/api/library/scan', {method: 'POST', body: JSON.stringify(target)}));
     version = null;
   } catch (error) {
     const status = $('#scan-status');
