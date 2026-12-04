@@ -39,6 +39,7 @@
         <th scope="col"><button class="sort-button" data-sort-key="resolution" data-sort-type="number">Resolution</button></th><th scope="col"><button class="sort-button" data-sort-key="codec">Codec</button></th>
         {% if scope == 'movie' %}<th scope="col"><button class="sort-button" data-sort-key="hdr">HDR / DV</button></th>{% endif %}
         <th scope="col"><button class="sort-button" data-sort-key="bitrate" data-sort-type="number">Bitrate</button></th><th scope="col"><button class="sort-button" data-sort-key="size" data-sort-type="number">Size</button></th><th scope="col"><button class="sort-button" data-sort-key="audio" data-sort-type="number">Audio</button></th>
+        <th scope="col"><button class="sort-button" data-sort-key="subtitles" data-sort-type="number">Subtitles</button></th>
         <th scope="col"><button class="sort-button" data-sort-key="policy">{{ 'Policy / tags' if scope == 'movie' else 'Effective policy / tags' }}</button></th>
         <th scope="col"><button class="sort-button" data-sort-key="saving" data-sort-type="number">Estimated saving</button></th><th scope="col">Action</th>
       </tr></thead>
@@ -48,7 +49,7 @@
         {% set item = row.item %}{% set result = row.eligibility %}
         {% if scope == 'show' and season.number != item.season %}
         {% set season.number = item.season %}
-        <tr class="season" data-season="{{ item.season }}"><th scope="rowgroup" colspan="10"><input type="checkbox" class="season-select" data-season="{{ item.season }}" aria-label="Select all episodes in season {{ item.season }}"> Season {{ item.season }} <button class="season-tags" data-tag-kind="season" data-tag-id="{{ show.id }}" data-tag-season="{{ item.season }}">Manage season tags</button></th></tr>
+        <tr class="season" data-season="{{ item.season }}"><th scope="rowgroup" colspan="11"><input type="checkbox" class="season-select" data-season="{{ item.season }}" aria-label="Select all episodes in season {{ item.season }}"> Season {{ item.season }} <button class="season-tags" data-tag-kind="season" data-tag-id="{{ show.id }}" data-tag-season="{{ item.season }}">Manage season tags</button></th></tr>
         {% endif %}
         <tr class="media-row" data-id="{{ item.id }}" data-season="{{ item.season if scope == 'show' else '' }}"
             data-name="{{ row.entry.name }}" data-preset="{{ row.preset.id if row.preset else '' }}"
@@ -61,6 +62,7 @@
             data-sort-codec="{{ item.video_codec }}" data-sort-hdr="{{ item.hdr or 'sdr' }}"
             data-sort-bitrate="{{ item.video_bitrate if item.video_bitrate is not none else -1 }}"
             data-sort-size="{{ item.size }}" data-sort-audio="{{ item.audio | length }}"
+            data-sort-subtitles="{{ (item.probe.streams | selectattr('kind', 'equalto', 'subtitle') | list | length) if item.probe else -1 }}"
             data-sort-policy="{{ 'eligible' if result.eligible else 'blocked' }}"
             data-sort-saving="{{ 0 if not result.eligible else result.planning_saving if result.planning_saving is not none else result.estimated_saving if result.estimated_saving is not none else -1 }}">
           <td><input type="checkbox" class="media-select" aria-label="Select {{ row.entry.name }}"></td>
@@ -77,6 +79,8 @@
           {% if scope == 'movie' %}<td><span class="{{ 'hdr' if item.hdr else 'muted' }}">{{ item.hdr | label }}</span></td>{% endif %}
           <td class="numeric">{% if item.video_bitrate_estimated %}≈ {% endif %}{{ item.video_bitrate | bitrate }}{% if item.video_bitrate_estimated %}<small>Calculated</small>{% endif %}</td><td class="numeric">{{ item.size | size }}</td>
           <td class="audio">{% for track in item.audio %}<span>{{ track.codec | label }} · {{ track.channels if track.channels is not none else 'Unknown' }} ch{% if track.language %} · {{ track.language }}{% endif %}</span>{% else %}—{% endfor %}</td>
+          {% set subtitle_count = (item.probe.streams | selectattr('kind', 'equalto', 'subtitle') | list | length) if item.probe else none %}
+          <td class="subtitles"><button type="button" class="cc-button" data-subtitles aria-label="Manage subtitles for {{ row.entry.name }}" title="Manage embedded subtitles" {% if not subtitle_count %}disabled{% endif %}><span aria-hidden="true" class="cc-icon">CC</span> {{ subtitle_count if subtitle_count is not none else '?' }}</button></td>
           <td class="policy">
             <div class="badges">{% for tag in row.entry.tags %}<span class="badge violet">{{ tag }}</span>{% endfor %}
               {% if not result.eligible %}<span class="badge red">Blocked</span>{% else %}<span class="badge green">Eligible</span>{% endif %}
@@ -89,11 +93,11 @@
           <td class="saving numeric">{% if not result.eligible %}<span class="muted">{{ 0 | size }}</span><small>Blocked</small>{% elif saving is not none %}~{{ saving | size }}{% if percent is not none %}<small>{{ '%.0f' | format(percent) }}%{% if result.estimate_basis == 'planning_range' %} · planning{% endif %}</small>{% endif %}{% else %}—<small>Estimate unavailable</small>{% endif %}</td>
           <td class="row-action"><button data-action="compress" aria-label="Review compression for {{ row.entry.name }}">{{ 'Compress' if result.eligible else 'Review' }}</button></td>
         </tr>
-        {% else %}<tr><td colspan="{{ 13 if scope == 'movie' else 10 }}" class="empty">No media in this library.</td></tr>{% endfor %}
+        {% else %}<tr><td colspan="{{ 14 if scope == 'movie' else 11 }}" class="empty">No media in this library.</td></tr>{% endfor %}
       </tbody>
     </table>
     <p id="no-results" class="empty" hidden>No items match these filters.</p>
   </div>
 </section>
 {% endblock %}
-{% block dialogs %}{% include 'compression.html' %}{% include 'tags.html' %}{% endblock %}
+{% block dialogs %}{% include 'compression.html' %}{% include 'tags.html' %}{% include 'subtitles.html' %}{% endblock %}

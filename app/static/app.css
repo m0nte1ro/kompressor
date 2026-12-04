@@ -192,3 +192,18 @@ legend { color: var(--muted); padding: 0 5px; }
 .resolution-rates { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; margin: 10px 0; }
 .resolution-rates label { display: grid; gap: 4px; font-size: .85rem; }
 .resolution-rates input { width: 100%; }
+
+/* Embedded subtitle manager */
+.cc-button { white-space: nowrap; display: inline-flex; gap: 6px; align-items: center; }
+.cc-icon { border: 1px solid currentColor; border-radius: 3px; padding: 1px 3px; font-size: 10px; font-weight: 800; letter-spacing: -.3px; }
+#subtitles-dialog { width: min(940px, 95vw); }
+.subtitle-impact { margin: 14px 0; }
+.subtitle-actions { margin: 14px 0 10px; }
+#subtitles-search { flex: 1 1 180px; }
+.subtitle-table { max-height: 42vh; overflow: auto; }
+.subtitle-table thead th { position: sticky; top: 0; z-index: 1; background: var(--panel); }
+.subtitle-table td, .subtitle-table th { padding: 9px 10px; }
+.subtitle-table .subtitle-remove { opacity: .63; }
+#subtitles-warnings { margin-top: 12px; }
+#subtitles-status { margin-top: 12px; }
+@media (min-width: 1500px) { .queue-grid:has([data-backend="remux"]) { grid-template-columns: repeat(3, minmax(0, 1fr)); } }

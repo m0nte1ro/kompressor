@@ -24,7 +24,14 @@ function remaining(job) {
   return `Estimated: ${duration(job.elapsed_seconds * (100 - job.progress) / job.progress)} left`;
 }
 
+function jobTitle(job) { return job.kind === 'subtitle_cleanup' ? 'Subtitle Cleanup' : job.preset?.name || 'Unknown job'; }
+
 function jobDetails(job) {
+  if (job.kind === 'subtitle_cleanup') return `<div class="job-name">${esc(job.name)}</div>
+    <p class="job-meta">Subtitle Cleanup · Lossless remux · MKVToolNix</p>
+    <p class="job-meta">${job.subtitle_keep_indices.length} kept · ${job.subtitle_removed_count} removed</p>
+    <p class="${savingClass(job)}">${esc(measuredChange(job) || 'Saving measured after completion')}</p>
+    <p class="job-meta">Replace source only after lossless validation</p>`;
   const estimate = job.estimate_basis === 'planning_range'
     ? `${esc(size(job.estimated_saving_low))} – ${esc(size(job.estimated_saving_high))} planning estimate`
     : `~${esc(size(job.estimated_saving))} estimated reduction`;
@@ -35,7 +42,7 @@ function jobDetails(job) {
     : job.replace_source ? 'Replace source after validation and bit-exact audio check'
     : `Keep original · output ${esc(job.output_path || 'in workspace after validation')}`;
   return `<div class="job-name">${esc(job.name)}</div>
-    <p class="job-meta">${esc(job.preset.name)} · ${esc(label(job.backend))} · ${esc(label(job.preset.destination_codec))}</p>
+    <p class="job-meta">${esc(jobTitle(job))} · ${esc(label(job.backend))} · ${esc(label(job.preset?.destination_codec || job.source_codec))}</p>
     <p class="${savingClass(job)}">${measuredChange(job) ? esc(measuredChange(job)) : estimate}</p>
     <p class="job-meta">${source}</p>`;
 }
@@ -77,7 +84,7 @@ export function renderQueue(queue) {
       active.dataset.job = lane.active?.id ?? 'idle';
       active.innerHTML = lane.active ? `<article class="active-job" data-job="${esc(lane.active.id)}">
         <span class="badge green active-status"></span>${jobDetails(lane.active)}
-        <progress max="100" value="0" aria-label="Encoding progress"></progress>
+        <progress max="100" value="0" aria-label="Processing progress"></progress>
         <p class="job-meta"><span class="progress-text"></span> · Priority: ${esc(lane.active.priority)}</p>
         <div class="job-controls"><button class="danger" data-queue-action="skip">Stop &amp; Skip</button></div>
       </article>` : '<p class="empty">Worker idle · add a job from the library</p>';
@@ -88,7 +95,7 @@ export function renderQueue(queue) {
       const seconds = Math.floor(lane.active.elapsed_seconds);
       const clock = `${duration(seconds)} ${lane.active.execution_mode === 'real' ? 'elapsed' : 'simulated'}`;
       $('.progress-text', active).textContent = [progress, clock, remaining(lane.active)].filter(Boolean).join(' · ');
-      $('.active-status', active).textContent = lane.active.status.toUpperCase();
+      $('.active-status', active).textContent = lane.active.kind === 'subtitle_cleanup' && lane.active.status === 'encoding' ? 'REMUXING' : lane.active.status.toUpperCase();
       // A source swap cannot be interrupted; the backend refuses Stop & Skip too.
       $('[data-queue-action="skip"]', active).hidden = lane.active.status === 'replacing';
     }
@@ -110,7 +117,7 @@ export function renderQueue(queue) {
 
 // Completed keep-original real encodes whose output is still in the workspace.
 export function keptOutput(job) {
-  return job.execution_mode === 'real' && job.status === 'completed' && !job.replace_source
+  return job.kind !== 'subtitle_cleanup' && job.execution_mode === 'real' && job.status === 'completed' && !job.replace_source
     && !job.source_replaced && Boolean(job.output_path);
 }
 
@@ -189,17 +196,17 @@ export function renderHistory(queue) {
     const outputPath = job.output_path ? `<small><code>${esc(job.output_path)}</code></small>` : '';
     const finished = job.finished_at ? new Date(job.finished_at).toLocaleString() : '—';
     return `<tr data-job="${esc(job.id)}" data-name="${esc(job.name)}" data-sort-name="${esc(job.name)}" data-sort-status="${esc(job.status)}"
-      data-sort-preset="${esc(job.preset.name)}" data-sort-source="${job.source_size ?? 0}"
+      data-sort-preset="${esc(jobTitle(job))}" data-sort-source="${job.source_size ?? 0}"
       data-sort-output="${actualOutput ? job.output_size : outputEstimate}" data-sort-saving="${actualSaving ? job.measured_saving : planningSaving(job)}"
       data-sort-video="${esc(job.source_codec)}" data-sort-elapsed="${job.elapsed_seconds ?? 0}"
       data-sort-finished="${job.finished_at ? new Date(job.finished_at).getTime() : 0}">
     <th scope="row">${esc(job.name)}${(job.reasons ?? []).map(reason => `<small class="reason">${esc(reason)}</small>`).join('')}${error}</th>
     <td><span class="badge ${job.status === 'completed' ? 'green' : job.status === 'failed' ? 'red' : 'blue'}">${esc(job.status)}</span></td>
-    <td>${esc(job.preset.name)}<small>${isReal ? (job.source_replaced ? 'Source replaced' : 'Source kept') : 'Simulation · source unchanged'}</small><small>${esc(label(job.backend))}</small>${job.chosen_video_bitrate ? `<small>Video bitrate ${esc(bitrate(job.chosen_video_bitrate))} · chosen for this file</small>` : ''}</td>
+    <td>${esc(jobTitle(job))}${job.kind === 'subtitle_cleanup' ? `<small>${job.subtitle_keep_indices.length} kept · ${job.subtitle_removed_count} removed</small>` : ''}<small>${isReal ? (job.source_replaced ? 'Source replaced' : 'Source kept') : 'Simulation · source unchanged'}</small><small>${esc(label(job.backend))}</small>${job.chosen_video_bitrate ? `<small>Video bitrate ${esc(bitrate(job.chosen_video_bitrate))} · chosen for this file</small>` : ''}</td>
     <td>${esc(size(job.source_size))}</td>
     <td>${actualOutput ? esc(size(job.output_size)) : job.status === 'completed' ? job.estimate_basis === 'planning_range' ? `${esc(size(job.estimated_output_size_low))} – ${esc(size(job.estimated_output_size_high))} planning` : `~${esc(size(job.estimated_output_size))} estimate` : '—'}${outputPath}</td>
     <td class="${actualSaving ? savingClass(job) : 'saving'}">${savingText}</td>
-    <td>${esc(label(job.source_codec))} → ${esc(label(job.preset.destination_codec))}</td>
+    <td>${esc(label(job.source_codec))} → ${esc(label(job.preset?.destination_codec || job.source_codec))}</td>
     <td>${esc(duration(job.elapsed_seconds))}</td><td>${esc(finished)}</td>
     <td>${historyActions(job, pending)}</td>
   </tr>`;

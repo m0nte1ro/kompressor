@@ -15,19 +15,19 @@
   </div>
 </div>
 <div class="queue-grid" id="queue-lanes">
-  {% for backend, label in [('cpu', 'CPU Queue'), ('gpu', 'GPU Queue')] %}
-  {% set backend_enabled = backend in runtime_settings.supported_backends %}
+  {% for backend, label in ([('cpu', 'CPU Queue'), ('gpu', 'GPU Queue'), ('remux', 'Remux Queue')] if scan_status.backend == 'filesystem' else [('cpu', 'CPU Queue'), ('gpu', 'GPU Queue')]) %}
+  {% set backend_enabled = (runtime_settings.remux_worker.accepting_jobs if runtime_settings.remux_worker is defined else false) if backend == 'remux' else backend in runtime_settings.supported_backends %}
   <section class="card lane {{ 'lane-disabled' if not backend_enabled }}" data-backend="{{ backend }}" aria-label="{{ label }}">
     <header class="lane-head">
       <div><h2>{{ label }}</h2><span class="badge worker-mode">{{ 'ready' if backend_enabled else 'unavailable' }}</span></div>
-      {% if backend_enabled %}<div class="job-controls">
+      {% if backend_enabled or backend == 'remux' %}<div class="job-controls">
         <button type="button" data-worker-action="toggle-pause" data-backend="{{ backend }}">Pause after current</button>
         <button type="button" class="danger" data-worker-action="stop-active" data-backend="{{ backend }}">Stop active</button>
       </div>{% endif %}
     </header>
     <div class="active-slot"><p class="empty">Loading worker…</p></div>
     <h3 class="section-label">Up next <span class="queued-count">0</span></h3>
-    <p class="muted">Move next → priority → estimated saving</p>
+    <p class="muted">{{ 'Lossless subtitle cleanup · Move next → priority → FIFO' if backend == 'remux' else 'Move next → priority → estimated saving' }}</p>
     <ol class="queued-list"></ol>
   </section>
   {% endfor %}
