@@ -1,0 +1,61 @@
+name: Docker deployment
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+jobs:
+  compose-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and verify independent service lifecycles
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$(mktemp -d)"
+          mkdir -p "$root"/{data,workspace/jobs,media/movies,media/shows,media/cartoons,media/cartoons-filmes}
+          cat > .env.docker <<EOF
+          KOMPRESSOR_UID=$(id -u)
+          KOMPRESSOR_GID=$(id -g)
+          KOMPRESSOR_MEDIA_GID=$(id -g)
+          KOMPRESSOR_DATA_DIR=$root/data
+          KOMPRESSOR_MEDIA_MOUNT=$root/media
+          KOMPRESSOR_MOVIES_ROOT=$root/media/movies
+          KOMPRESSOR_SHOWS_ROOT=$root/media/shows
+          KOMPRESSOR_CARTOONS_ROOT=$root/media/cartoons
+          KOMPRESSOR_CARTOONS_FILMES_ROOT=$root/media/cartoons-filmes
+          KOMPRESSOR_WORKSPACE_ROOT=$root/workspace
+          KOMPRESSOR_PORT=18080
+          EOF
+          dc() { docker compose --env-file .env.docker "$@"; }
+          dc config --quiet
+          dc -f compose.yaml -f compose.gpu.yaml --profile gpu config --quiet
+          dc build web
+          dc up -d --wait --wait-timeout 150 --no-build
+          dc exec -T worker-remux mkvmerge --version
+          dc exec -T worker-cpu ffmpeg -hide_banner -encoders 2>/dev/null | grep libx265
+          curl -fsS http://127.0.0.1:18080/healthz
+          curl -fsS http://127.0.0.1:18080/api/settings/runtime | python -c 'import json,sys; d=json.load(sys.stdin); assert d["remux_worker"]["running"] and d["remux_worker"]["mkvmerge_available"] and not d["remux_worker"]["accepting_jobs"]; assert "cpu" in d["supported_backends"]'
+          started() { docker inspect -f '{{.State.StartedAt}}' "$(dc ps -q "$1")"; }
+          web="$(started web)"
+          cpu="$(started worker-cpu)"
+          remux="$(started worker-remux)"
+          dc restart --no-deps worker-remux
+          test "$web" = "$(started web)"
+          test "$cpu" = "$(started worker-cpu)"
+          test "$remux" != "$(started worker-remux)"
+          remux="$(started worker-remux)"
+          dc restart --no-deps web
+          test "$cpu" = "$(started worker-cpu)"
+          test "$remux" = "$(started worker-remux)"
+          dc up -d --wait --wait-timeout 150 --no-recreate --no-build
+          test -s "$root/data/kompressor.sqlite3"
+          curl -fsS http://127.0.0.1:18080/api/settings/runtime | python -c 'import json,sys; assert json.load(sys.stdin)["remux_worker"]["running"]'
+      - name: Logs
+        if: always()
+        run: docker compose --env-file .env.docker logs --no-color || true
+      - name: Stop
+        if: always()
+        run: docker compose --env-file .env.docker down || true

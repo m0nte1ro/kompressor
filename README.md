@@ -7,6 +7,39 @@ See the [streaming preset report](docs/STREAMING_PRESETS_REPORT.md) for the five
 intent-based defaults, their audio policies, the King of Comedy example and
 real-media validation assumptions.
 
+## Docker deployment (recommended for filesystem installations)
+
+Docker Compose builds one local image containing Python, FFmpeg/FFprobe,
+MKVToolNix and Intel VA-API userspace dependencies. It runs separate containers
+for the WebUI, CPU worker, optional GPU worker and dedicated remux worker.
+The remux process owns its own lane and reports readiness in Settings; it is
+intentionally idle until subtitle/audio job types are implemented. It does not
+modify media. Existing encoding jobs, presets, tags and history use the same
+shared SQLite database and workspace; no schema migration is required.
+
+Copy `.env.docker.example` to `.env.docker`, set the actual LXC paths and numeric
+UID/GID, and create the data directory and workspace `jobs/` directory. For
+Intel GPU support enable the `gpu` profile and `compose.gpu.yaml` as described
+in the guide. The web port binds to localhost by default (no authentication).
+
+```sh
+docker compose --env-file .env.docker config --quiet
+docker compose --env-file .env.docker build web
+docker compose --env-file .env.docker up -d --wait --no-build
+docker compose --env-file .env.docker ps
+docker compose --env-file .env.docker logs -f worker-cpu
+docker compose --env-file .env.docker restart --no-deps worker-cpu
+docker compose --env-file .env.docker restart --no-deps worker-gpu
+docker compose --env-file .env.docker restart --no-deps worker-remux
+docker compose --env-file .env.docker restart --no-deps web
+```
+
+**Existing systemd installations:** follow the [migration, GPU setup, backups,
+rollback and operations guide](docs/DOCKER_DEPLOYMENT.md) before launching Docker.
+Stop and disable the old workers first; preserve database and absolute media/
+workspace paths. Keep the old installation until the new one is verified. The
+native deployment below remains supported for development and rollback.
+
 ## Run locally
 
 Requires Python 3.12 or newer:

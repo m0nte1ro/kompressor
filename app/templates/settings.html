@@ -83,6 +83,10 @@
     <dt>Workspace</dt><dd><code>{{ runtime_settings.workspace_root }}</code> · {{ 'writable' if runtime_settings.workspace_writable is sameas true else 'not writable' if runtime_settings.workspace_writable is sameas false and runtime_settings.media_backend == 'filesystem' else 'not checked' }}</dd>
     <dt>Encoding</dt><dd>{{ 'enabled' if runtime_settings.encoding_enabled else 'disabled' }} · {{ runtime_settings.encoder_mode }}</dd>
     <dt>Supported backends</dt><dd>{{ runtime_settings.supported_backends | join(', ') if runtime_settings.supported_backends else 'none' }}</dd>
+    {% if runtime_settings.remux_worker is defined %}
+    <dt>MKVToolNix</dt><dd><code>{{ runtime_settings.remux_worker.mkvmerge_binary }}</code> · {{ 'available' if runtime_settings.remux_worker.mkvmerge_available is sameas true else 'not found' if runtime_settings.remux_worker.mkvmerge_available is sameas false else 'not checked' }}</dd>
+    <dt>Remux worker</dt><dd>{{ runtime_settings.remux_worker.state }} · no remux job types enabled yet</dd>
+    {% endif %}
   </dl>
   {% if runtime_settings.cpu_unavailable_reason and 'cpu' not in runtime_settings.supported_backends %}<p class="reason">CPU: {{ runtime_settings.cpu_unavailable_reason }}</p>{% endif %}
   {% if runtime_settings.gpu_unavailable_reason and 'gpu' not in runtime_settings.supported_backends %}<p class="reason">GPU: {{ runtime_settings.gpu_unavailable_reason }}</p>{% endif %}

@@ -18,6 +18,7 @@ from app.services.discovery import MediaScanner, ProbeService
 from app.services.tags import TagService
 from app.services.encoding_runtime import roots_overlap_workspace
 from app.services.analysis import AnalysisService
+from app.workers.remux import remux_status
 
 
 class MediaProcessor:
@@ -98,6 +99,10 @@ class MediaProcessor:
             refreshed = getattr(self.queue.worker, "latest_runtime", None)
             if refreshed is not None:
                 current.update(refreshed)
+        if self.preferences is not None:
+            current["remux_worker"] = remux_status(
+                self.preferences.database.path, current.get("mkvmerge_binary", "mkvmerge"),
+                filesystem=self.discovery is not None)
         return {**current, "startup": dict(self.runtime_settings), "startup_apply_timing": "restart_required",
                 "library_paths": self.get_library_paths().model_dump(),
                 "paths_apply_timing": "next_scan; active scan keeps captured roots",
