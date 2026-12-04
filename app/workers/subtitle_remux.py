@@ -96,7 +96,7 @@ def ffmpeg_plan(binary: str, path: Path, retained: list[dict]) -> list[str]:
         args += ["-map", f"0:{stream['index']}"]
     args += ["-map_metadata", "0", "-map_chapters", "0", "-c", "copy",
              "-fflags", "-autobsf", "-avoid_negative_ts", "disabled",
-             "-progress", "pipe:1", "-nostats"]
+             "-progress", "pipe:1", "-nostats", "-default_mode", "passthrough"]
     # Explicitly disable the muxer's automatic default-track selection.
     for index, stream in enumerate(retained):
         if stream["codec_type"] != "attachment":
@@ -302,7 +302,8 @@ def execute_subtitle_cleanup(worker: RealEncoderWorker, job: QueueJob, entry) ->
         check_cancelled()
         try:
             output = worker.encoder.remux_subtitles(job, source, args,
-                                                    lambda p, elapsed: worker._report_progress(job.id, p, elapsed))
+                                                    lambda p, elapsed: worker._report_progress(job.id, p, elapsed),
+                                                    duration_seconds=item.duration_seconds)
             if not validating:
                 if not queue.set_real_validating(job.id, str(output.final_path)):
                     raise EncodingCancelled("Subtitle cleanup stopped before validation.")
