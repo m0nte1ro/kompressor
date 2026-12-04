@@ -242,10 +242,10 @@ class MediaProcessor:
             raise InvalidOperation("Scanner is unavailable.")
         return self.scanner.scan()
 
-    def refresh_library(self) -> dict:
+    def refresh_library(self, library: str = "all", show_id: str | None = None) -> dict:
         if self.discovery is None:
             raise InvalidOperation("Real scanning requires the filesystem backend.")
-        return self.discovery.start()
+        return self.discovery.start(library, show_id)
 
     def get_scan_status(self) -> dict:
         return self.discovery.status() if self.discovery else {"backend": "seed", "state": "disabled", "roots": []}

@@ -332,3 +332,14 @@ presets. Tag management: `GET /api/tags?kind=movie&id=...`
 (kinds: movie, show, season, episode; season targets also need `season=...`) and
 `PATCH /api/tags` with targets, tags, operation and optional quality_floor.
 Bulk operations accept `add` or `remove`; single targets also accept `replace`.
+
+### Contextual rescans
+
+The scan button in Movies, Shows, Cartoons or Cartoons Filmes scans only that
+configured library. Inside a series, Rescan series discovers and reconciles
+only that series (including new/deleted episodes), preserving unrelated records.
+A missing or inaccessible series directory is treated conservatively as a
+partial scan; use the full Shows/Cartoons scan to reconcile folder moves.
+Settings > Rescan all libraries retains the original full scan. API clients
+can POST `/api/library/scan` with `{"library":"show","show_id":"..."}` or
+`{"library":"movie"}`; the body-less request still scans all configured roots.

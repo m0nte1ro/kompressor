@@ -141,10 +141,15 @@ def test_rescan_button_is_available_on_filesystem_library_pages(client, monkeypa
     processor = client.app.state.media_processor
     monkeypatch.setattr(processor, "get_scan_status",
                         lambda: {"backend": "filesystem", "state": "idle", "roots": []})
-    for url in ["/movies", "/shows", "/shows/show-modern-family", "/settings"]:
+    for url, scope, label in [("/movies", "movie", "Rescan movies"),
+                              ("/shows", "show", "Rescan shows"),
+                              ("/shows/show-modern-family", "show", "Rescan series"),
+                              ("/settings", "all", "Rescan all libraries")]:
         html = client.get(url).text
-        assert 'data-scan-library' in html
-        assert "Rescan library" in html
+        assert f'data-scan-library="{scope}"' in html
+        assert label in html
+        if url == "/shows/show-modern-family":
+            assert 'data-scan-show="show-modern-family"' in html
 
 
 def test_show_seasons_have_select_all_controls(client, catalog):

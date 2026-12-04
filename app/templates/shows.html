@@ -5,7 +5,7 @@
   <div class="actions">
     <label class="sr-only" for="show-search">Search shows</label>
     <input type="search" id="show-search" placeholder="Search shows…">
-    {% if media_backend == 'filesystem' %}<button class="button" data-scan-library>Rescan library</button>{% endif %}
+    {% if media_backend == 'filesystem' %}<button class="button" data-scan-library="{{ 'cartoons' if page == 'cartoons' else 'show' }}">{{ 'Rescan cartoons' if page == 'cartoons' else 'Rescan shows' }}</button>{% endif %}
   </div>
 </div>
 <section class="show-grid" aria-label="Shows">
