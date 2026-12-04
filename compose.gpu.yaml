@@ -1,0 +1,9 @@
+# Enable together with the gpu profile. The WebUI performs a real VA-API
+# capability smoke test for eligibility; without this node it cannot see GPU
+# availability even if the worker has access. CPU/remux get no device.
+services:
+  web:
+    devices:
+      - "${KOMPRESSOR_GPU_DEVICE:-/dev/dri/renderD128}:${KOMPRESSOR_GPU_DEVICE:-/dev/dri/renderD128}"
+    group_add:
+      - "${KOMPRESSOR_RENDER_GID:-109}"

@@ -148,5 +148,5 @@ def build_media_processor(config: Settings, database_path: Path | None = None, *
         discovery=discovery,
         analysis=analysis,
         runtime_settings={"media_backend": "filesystem" if discovery else "seed", "database_path": str(db_path),
-                          "ffprobe_timeout": config.ffprobe_timeout, **diagnostics},
+                          "ffprobe_timeout": config.ffprobe_timeout, "mkvmerge_binary": config.mkvmerge_binary, **diagnostics},
     )

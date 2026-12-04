@@ -36,6 +36,7 @@ class Settings(BaseSettings):
     ffprobe_binary: str = Field(default="ffprobe", min_length=1)
     ffprobe_timeout: float = Field(default=30, gt=0, le=600)
     ffmpeg_binary: str = Field(default="ffmpeg", min_length=1)
+    mkvmerge_binary: str = Field(default="mkvmerge", min_length=1)
     workspace_root: Path = Path("/mnt/kompressor")
     # Render node of the Intel GPU used for VA-API encoding. KOMPRESSOR_QSV_DEVICE is
     # the name used before the rename and is still read when the new one is unset.

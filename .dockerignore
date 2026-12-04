@@ -1,0 +1,11 @@
+**
+!Dockerfile
+!pyproject.toml
+!README.md
+!LICENSE
+!app/
+!app/**
+!fixtures/
+!fixtures/**
+**/__pycache__/
+**/*.py[cod]

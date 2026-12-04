@@ -1,0 +1,101 @@
+name: kompressor
+
+x-common: &common
+  image: kompressor:local
+  build:
+    context: .
+  init: true
+  restart: unless-stopped
+  stop_grace_period: 60s
+  user: "${KOMPRESSOR_UID:-1000}:${KOMPRESSOR_GID:-1000}"
+  group_add:
+    - "${KOMPRESSOR_MEDIA_GID:-1000}"
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  environment:
+    KOMPRESSOR_MEDIA_BACKEND: filesystem
+    KOMPRESSOR_DATABASE_PATH: /data/${KOMPRESSOR_DATABASE_FILENAME:-kompressor.sqlite3}
+    KOMPRESSOR_MOVIES_ROOT: "${KOMPRESSOR_MOVIES_ROOT:-/media/movies}"
+    KOMPRESSOR_SHOWS_ROOT: "${KOMPRESSOR_SHOWS_ROOT:-/media/shows}"
+    KOMPRESSOR_CARTOONS_ROOT: "${KOMPRESSOR_CARTOONS_ROOT:-/media/cartoons}"
+    KOMPRESSOR_CARTOONS_FILMES_ROOT: "${KOMPRESSOR_CARTOONS_FILMES_ROOT:-/media/cartoons-filmes}"
+    KOMPRESSOR_WORKSPACE_ROOT: "${KOMPRESSOR_WORKSPACE_ROOT:-/mnt/kompressor}"
+    KOMPRESSOR_GPU_DEVICE: "${KOMPRESSOR_GPU_DEVICE:-/dev/dri/renderD128}"
+    KOMPRESSOR_FFMPEG_BINARY: /usr/bin/ffmpeg
+    KOMPRESSOR_FFPROBE_BINARY: /usr/bin/ffprobe
+    KOMPRESSOR_MKVMERGE_BINARY: /usr/bin/mkvmerge
+    KOMPRESSOR_FFPROBE_TIMEOUT: "${KOMPRESSOR_FFPROBE_TIMEOUT:-30}"
+    KOMPRESSOR_TIMEZONE: "${KOMPRESSOR_TIMEZONE:-Europe/Lisbon}"
+  volumes:
+    - &data
+      type: bind
+      source: "${KOMPRESSOR_DATA_DIR:-./data}"
+      target: /data
+      bind:
+        create_host_path: false
+    - &media
+      type: bind
+      source: "${KOMPRESSOR_MEDIA_MOUNT:-/media}"
+      target: "${KOMPRESSOR_MEDIA_MOUNT:-/media}"
+      bind:
+        create_host_path: false
+    - &workspace
+      type: bind
+      source: "${KOMPRESSOR_WORKSPACE_ROOT:-/mnt/kompressor}"
+      target: "${KOMPRESSOR_WORKSPACE_ROOT:-/mnt/kompressor}"
+      bind:
+        create_host_path: false
+
+x-worker: &worker
+  <<: *common
+  depends_on:
+    web:
+      condition: service_healthy
+
+x-worker-health: &worker-health
+  interval: 10s
+  timeout: 5s
+  retries: 6
+  start_period: 30s
+
+services:
+  web:
+    <<: *common
+    command: ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+    ports:
+      - "${KOMPRESSOR_BIND_ADDRESS:-127.0.0.1}:${KOMPRESSOR_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4).close()"]
+      <<: *worker-health
+  worker-cpu:
+    <<: *worker
+    command: ["python", "-m", "app.worker_main", "cpu"]
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.worker_main", "--health", "cpu"]
+      <<: *worker-health
+  worker-gpu:
+    <<: *worker
+    profiles: [gpu]
+    command: ["python", "-m", "app.worker_main", "gpu"]
+    devices:
+      - "${KOMPRESSOR_GPU_DEVICE:-/dev/dri/renderD128}:${KOMPRESSOR_GPU_DEVICE:-/dev/dri/renderD128}"
+    group_add:
+      - "${KOMPRESSOR_MEDIA_GID:-1000}"
+      - "${KOMPRESSOR_RENDER_GID:-109}"
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.worker_main", "--health", "gpu"]
+      <<: *worker-health
+  worker-remux:
+    <<: *worker
+    command: ["python", "-m", "app.worker_main", "remux"]
+    # No destructive remux job type is exposed in this release. Keep the
+    # library read-only in this service until guarded replacement is integrated.
+    volumes:
+      - *data
+      - <<: *media
+        read_only: true
+      - *workspace
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.worker_main", "--health", "remux"]
+      <<: *worker-health
