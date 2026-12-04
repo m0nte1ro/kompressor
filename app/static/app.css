@@ -69,6 +69,9 @@ tbody tr:last-child > * { border-bottom: 0; }
 .numeric { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .policy { min-width: 210px; max-width: 310px; }
 .reason { color: #d4a3a9; font-size: 11px; }
+.history-note { color: var(--muted); font-size: 11px; }
+.history-note.history-success { color: var(--green); }
+.history-note.history-warning { color: #e8c278; }
 .badge { display: inline-block; border: 1px solid var(--line); background: #111923; border-radius: 5px; padding: 2px 6px; font-size: 10px; white-space: nowrap; color: #c4cfda; font-weight: 500; }
 .green { border-color: #315b3b; background: #102018; color: #c0fac7; }
 .blue { border-color: #31576a; background: #101e27; color: #c7edff; }

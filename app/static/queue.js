@@ -162,6 +162,15 @@ export function renderAnalysis(status) {
   box.classList.toggle('error', status.state === 'failed');
 }
 
+// Completion notes are not validation errors. Older completed jobs use the
+// same reasons array, so this also corrects their display without a migration.
+export function historyReasonClass(job, reason) {
+  if (job.status !== 'completed') return 'reason';
+  if (/^(Fallback after rejected candidate:|Source replaced, but|Source replaced;|Source replaced and verified; rescan)/.test(reason)) return 'history-note history-warning';
+  if (/^(Validated remux engine:|Lossless subtitle cleanup:)/.test(reason)) return 'history-note history-success';
+  return 'history-note';
+}
+
 export function renderHistory(queue) {
   const rows = $('#history-rows');
   if (!rows) return;
@@ -192,7 +201,7 @@ export function renderHistory(queue) {
         : `~${esc(size(job.estimated_saving))} estimated`
         : '—';
     const error = [job.error_message, ...(job.validation_errors ?? [])].filter(Boolean)
-      .map(message => `<small class="reason">${esc(message)}</small>`).join('');
+      .map(message => `<small class="reason error">${esc(message)}</small>`).join('');
     const outputPath = job.output_path ? `<small><code>${esc(job.output_path)}</code></small>` : '';
     const finished = job.finished_at ? new Date(job.finished_at).toLocaleString() : '—';
     return `<tr data-job="${esc(job.id)}" data-name="${esc(job.name)}" data-sort-name="${esc(job.name)}" data-sort-status="${esc(job.status)}"
@@ -200,7 +209,7 @@ export function renderHistory(queue) {
       data-sort-output="${actualOutput ? job.output_size : outputEstimate}" data-sort-saving="${actualSaving ? job.measured_saving : planningSaving(job)}"
       data-sort-video="${esc(job.source_codec)}" data-sort-elapsed="${job.elapsed_seconds ?? 0}"
       data-sort-finished="${job.finished_at ? new Date(job.finished_at).getTime() : 0}">
-    <th scope="row">${esc(job.name)}${(job.reasons ?? []).map(reason => `<small class="reason">${esc(reason)}</small>`).join('')}${error}</th>
+    <th scope="row">${esc(job.name)}${(job.reasons ?? []).map(reason => `<small class="${historyReasonClass(job, reason)}">${esc(reason)}</small>`).join('')}${error}</th>
     <td><span class="badge ${job.status === 'completed' ? 'green' : job.status === 'failed' ? 'red' : 'blue'}">${esc(job.status)}</span></td>
     <td>${esc(jobTitle(job))}${job.kind === 'subtitle_cleanup' ? `<small>${job.subtitle_keep_indices.length} kept · ${job.subtitle_removed_count} removed</small>` : ''}<small>${isReal ? (job.source_replaced ? 'Source replaced' : 'Source kept') : 'Simulation · source unchanged'}</small><small>${esc(label(job.backend))}</small>${job.chosen_video_bitrate ? `<small>Video bitrate ${esc(bitrate(job.chosen_video_bitrate))} · chosen for this file</small>` : ''}</td>
     <td>${esc(size(job.source_size))}</td>

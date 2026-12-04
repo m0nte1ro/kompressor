@@ -6,6 +6,7 @@ import logging
 import shutil
 import subprocess
 from pathlib import Path
+from time import monotonic
 from typing import TYPE_CHECKING
 
 from app.models.inventory import ScanSnapshot
@@ -288,8 +289,11 @@ def execute_subtitle_cleanup(worker: RealEncoderWorker, job: QueueJob, entry) ->
         raise Conflict("Missing stable Matroska TrackUID for lossless validation.")
     check_original()
     check_cancelled()
+    started = monotonic()
+    log.info("Subtitle cleanup %s: phase=source_audit", job.id)
     before = worker.encoder.remux_packet_hashes(job.id, ffprobe, source, retained)
     source_extensions = inspect_extensions(source, check_cancelled)
+    log.info("Subtitle cleanup %s: phase=source_audit completed elapsed=%.2fs", job.id, monotonic() - started)
     attempts = []
     validating = False
     # FFmpeg avoids the HEVC NAL rewrites observed with mkvmerge. Both engines
@@ -301,9 +305,14 @@ def execute_subtitle_cleanup(worker: RealEncoderWorker, job: QueueJob, entry) ->
         check_original()
         check_cancelled()
         try:
+            started = monotonic()
+            log.info("Subtitle cleanup %s: phase=remux engine=%s", job.id, engine)
             output = worker.encoder.remux_subtitles(job, source, args,
                                                     lambda p, elapsed: worker._report_progress(job.id, p, elapsed),
                                                     duration_seconds=item.duration_seconds)
+            log.info("Subtitle cleanup %s: phase=remux engine=%s completed elapsed=%.2fs", job.id, engine, monotonic() - started)
+            started = monotonic()
+            log.info("Subtitle cleanup %s: phase=candidate_audit engine=%s", job.id, engine)
             if not validating:
                 if not queue.set_real_validating(job.id, str(output.final_path)):
                     raise EncodingCancelled("Subtitle cleanup stopped before validation.")
@@ -323,6 +332,7 @@ def execute_subtitle_cleanup(worker: RealEncoderWorker, job: QueueJob, entry) ->
                               inspect_extensions(output.partial_path, check_cancelled), uids))
             if errors:
                 raise Conflict("; ".join(errors))
+            log.info("Subtitle cleanup %s: phase=candidate_audit engine=%s completed elapsed=%.2fs", job.id, engine, monotonic() - started)
         except (Conflict, FFmpegError) as error:
             check_cancelled()
             attempts.append(f"{engine}: {error}")
@@ -352,14 +362,20 @@ def execute_subtitle_cleanup(worker: RealEncoderWorker, job: QueueJob, entry) ->
         return metadata_errors(raw, raw_probe(ffprobe, path), retained, mkv,
                                identify(worker.mkvmerge_binary, path), kept_tracks)
 
+    started = monotonic()
+    log.info("Subtitle cleanup %s: phase=verified_replacement bytes=%d", job.id, final_identity[2])
     notes = worker.replacer.replace(journal, final, before_swap=before_swap, verify=verify,
                                     save=lambda state: queue.update_replacement(job.id, state),
                                     should_abort=worker._stop.is_set)
+    log.info("Subtitle cleanup %s: phase=verified_replacement completed elapsed=%.2fs", job.id, monotonic() - started)
+    started = monotonic()
+    log.info("Subtitle cleanup %s: phase=inventory_refresh", job.id)
     try:
         refresh_inventory(worker, job, journal)
     except Exception:
         log.exception("Verified subtitle replacement completed but inventory refresh failed")
         notes.append("Source replaced and verified; rescan to refresh the subtitle inventory.")
+    log.info("Subtitle cleanup %s: phase=inventory_refresh finished elapsed=%.2fs", job.id, monotonic() - started)
     notes.append(f"Validated remux engine: {engine}.")
     if attempts:
         notes.extend(f"Fallback after rejected candidate: {reason}" for reason in attempts)
