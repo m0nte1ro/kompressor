@@ -104,6 +104,9 @@ class MediaProcessor:
             current["remux_worker"] = remux_status(
                 self.preferences.database.path, current.get("mkvmerge_binary", "mkvmerge"),
                 filesystem=self.discovery is not None)
+        if self.analysis is not None:
+            current["vmaf_binary"] = self.analysis.vmaf_ffmpeg
+            current["vmaf_available"] = self.analysis.vmaf_available()
         return {**current, "startup": dict(self.runtime_settings), "startup_apply_timing": "restart_required",
                 "library_paths": self.get_library_paths().model_dump(),
                 "paths_apply_timing": "next_scan; active scan keeps captured roots",

@@ -309,3 +309,27 @@ def test_real_benchmark_aligns_frames_across_different_start_offsets(tmp_path):
     assert status["state"] == "completed", status
     assert status["result"]["start_seconds"] == 2.0
     assert status["result"]["mean"] > 90, status["result"]
+
+
+def test_separate_benchmark_binary_preserves_normal_ffmpeg_for_frame_probes(tmp_path, monkeypatch):
+    analysis = service(tmp_path, [])
+    analysis.vmaf_ffmpeg = "/opt/benchmark/ffmpeg"
+    commands = []
+    def listing(command, **kwargs):
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0, " ... libvmaf ... ", "")
+    monkeypatch.setattr(subprocess, "run", listing)
+    assert analysis.vmaf_available()
+    def run(command, progress=None):
+        commands.append(command)
+        if "showinfo" in command:
+            return subprocess.CompletedProcess(command, 0, "", "pts_time:0")
+        log = Path(re.search(r"log_path='([^']+)'", command[command.index("-lavfi") + 1]).group(1))
+        log.write_text(json.dumps({"frames": [{"metrics": {"vmaf": 99.0}}]}))
+        return subprocess.CompletedProcess(command, 0, "", "")
+    analysis._run = run
+    analysis.start_benchmark("job-12345678", 5)
+    assert wait_until_idle(analysis)["state"] == "completed"
+    assert commands[0][0] == "/opt/benchmark/ffmpeg"
+    assert all(c[0] == "ffmpeg" for c in commands if "showinfo" in c)
+    assert next(c for c in commands if "-lavfi" in c)[0] == "/opt/benchmark/ffmpeg"

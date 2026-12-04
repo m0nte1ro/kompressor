@@ -143,8 +143,10 @@ def summarize_vmaf(log: dict) -> dict:
 class AnalysisService:
     def __init__(self, ffmpeg: str, compare_root: Path,
                  resolve: Callable[[str], AnalysisTarget],
-                 record: Callable[[str, str, dict], None]):
+                 record: Callable[[str, str, dict], None], *,
+                 vmaf_ffmpeg: str | None = None):
         self.ffmpeg = ffmpeg
+        self.vmaf_ffmpeg = vmaf_ffmpeg or ffmpeg
         self.compare_root = compare_root
         self.resolve = resolve
         self.record = record
@@ -272,7 +274,7 @@ class AnalysisService:
     def vmaf_available(self) -> bool:
         if self._vmaf_available is None:
             try:
-                listing = subprocess.run([self.ffmpeg, "-hide_banner", "-filters"], stdin=subprocess.DEVNULL,
+                listing = subprocess.run([self.vmaf_ffmpeg, "-hide_banner", "-filters"], stdin=subprocess.DEVNULL,
                                          capture_output=True, text=True, timeout=10).stdout
                 self._vmaf_available = re.search(r"\blibvmaf\b", listing) is not None
             except (OSError, subprocess.TimeoutExpired):
@@ -299,7 +301,7 @@ class AnalysisService:
                     self._update(progress=round(min(99.0, int(value) / (length * 1e6) * 100), 1))
 
             threads = max(1, (os.cpu_count() or 2) // 2)
-            self._run(vmaf_command(self.ffmpeg, target.source, target.output, target.video,
+            self._run(vmaf_command(self.vmaf_ffmpeg, target.source, target.output, target.video,
                                    source_seek, output_seek, length, log_path, threads), progress)
             summary = summarize_vmaf(json.loads(log_path.read_text()))
             return {**summary, "start_seconds": round(start, 3), "duration_seconds": round(length, 3),
