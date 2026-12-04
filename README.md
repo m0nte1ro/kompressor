@@ -13,7 +13,7 @@ Docker Compose builds one local image containing Python, FFmpeg/FFprobe,
 MKVToolNix and Intel VA-API userspace dependencies. It runs separate containers
 for the WebUI, CPU worker, optional GPU worker and dedicated remux worker.
 The remux process owns its own lane and reports readiness in Settings. It
-runs lossless subtitle cleanup (MKVToolNix, no video/audio encoding) through
+runs lossless subtitle cleanup (FFmpeg stream copy, MKVToolNix fallback, no video/audio encoding) through
 the shared durable Queue and History. Existing encoding jobs, presets, tags
 and history use the same shared SQLite database and workspace. No SQL schema
 migration is required; job JSON gains a backward-compatible kind field.
@@ -51,7 +51,7 @@ unchecked tracks are removed. All start checked. Use the header checkbox or
 **Keep English + Portuguese** (language tags, including PT-PT/PT-BR), search,
 review the selection and confirm removal.
 
-The dedicated remux worker runs MKVToolNix, copies every video and audio track
+The dedicated remux worker uses FFmpeg stream copy with MKVToolNix fallback, copies every video and audio track
 and retains only the selected subtitles. No preset, minimum saving, CPU encode
 or GPU is needed. It validates retained stream SHA-256 hashes, metadata, chapter
 and attachment inventory before using the existing journalled source replacement.

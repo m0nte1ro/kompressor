@@ -28,7 +28,7 @@ function jobTitle(job) { return job.kind === 'subtitle_cleanup' ? 'Subtitle Clea
 
 function jobDetails(job) {
   if (job.kind === 'subtitle_cleanup') return `<div class="job-name">${esc(job.name)}</div>
-    <p class="job-meta">Subtitle Cleanup · Lossless remux · MKVToolNix</p>
+    <p class="job-meta">Subtitle Cleanup · Lossless remux · FFmpeg / MKVToolNix</p>
     <p class="job-meta">${job.subtitle_keep_indices.length} kept · ${job.subtitle_removed_count} removed</p>
     <p class="${savingClass(job)}">${esc(measuredChange(job) || 'Saving measured after completion')}</p>
     <p class="job-meta">Replace source only after lossless validation</p>`;
