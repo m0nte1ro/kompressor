@@ -7,6 +7,7 @@ from app.services.reconciliation import ReconciliationService
 from app.models.preferences import LibraryPaths, WorkerSettings
 from app.models.preset import PresetSettings
 from app.models.queue import EnqueueRequest, Priority
+from app.models.subtitles import SubtitleCleanupRequest
 from app.models.tags import TAG_NAMES, TagTarget, TagUpdate
 from app.services.catalog import CatalogService
 from app.services.errors import InvalidOperation
@@ -147,6 +148,12 @@ class MediaProcessor:
     def queue_encode(self, request: EnqueueRequest):
         # QueueService and the configured worker enforce policy and runtime capability.
         return self.queue.enqueue(request)
+
+    def subtitle_preview(self, media_id: str, scope: MediaScope):
+        return self.queue.subtitle_preview(media_id, scope)
+
+    def queue_subtitle_cleanup(self, request: SubtitleCleanupRequest):
+        return self.queue.enqueue_subtitle_cleanup(request)
 
     def get_queue(self):
         return self.queue.snapshot()

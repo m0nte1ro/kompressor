@@ -1,0 +1,224 @@
+"""Real MKV fixtures and scheduler/API safety regressions for subtitle cleanup."""
+from pathlib import Path
+import os
+import shutil
+import subprocess
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.config import Settings
+from app.container import build_media_processor
+from app.main import create_app
+from app.models.queue import QueueJob
+from app.services.subtitles import subtitle_reasons
+from app.tools.audio_cleanup import streamhash
+from app.workers.lane_lock import acquire_lane
+from app.workers.subtitle_remux import mkv_plan, raw_probe, retained_streams
+from app.services.errors import Conflict
+from tests.test_filesystem_discovery import scan
+
+
+@pytest.fixture
+def library(tmp_path):
+    if any(not shutil.which(binary) for binary in ("ffmpeg", "ffprobe", "mkvmerge")):
+        pytest.skip("FFmpeg and MKVToolNix are required for real-media tests.")
+    movies = tmp_path / "movies"
+    movies.mkdir()
+    target = movies / "Subtitle Fixture (2020).mkv"
+    subtitles = []
+    for i, line in enumerate(("English dialogue", "Portuguese dialogue", "French dialogue")):
+        p = tmp_path / f"track{i}.srt"
+        p.write_text(f"1\n00:00:00,000 --> 00:00:01,000\n{line}\n", encoding="utf-8")
+        subtitles.append(p)
+    attachment = tmp_path / "attachment.txt"
+    attachment.write_text("Preserve these attachment bytes.", encoding="utf-8")
+    chapters = tmp_path / "chapters.txt"
+    chapters.write_text(";FFMETADATA1\ntitle=Subtitle fixture\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=2000\ntitle=Chapter 1\n")
+    command = ["ffmpeg", "-v", "error", "-nostdin",
+               "-f", "lavfi", "-i", "testsrc2=s=128x72:r=5:d=2",
+               "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+               "-f", "lavfi", "-i", "sine=frequency=660:duration=2"]
+    for p in subtitles:
+        command += ["-i", str(p)]
+    command += ["-f", "ffmetadata", "-i", str(chapters),
+                "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:s", "-map", "4:s", "-map", "5:s",
+                "-map_metadata", "6", "-map_chapters", "6",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709",
+                "-color_range", "tv", "-color_primaries", "bt709",
+                "-color_trc", "bt709", "-colorspace", "bt709",
+                "-c:a", "aac", "-c:s", "srt",
+                "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=por",
+                "-metadata:s:s:0", "language=eng", "-metadata:s:s:0", "title=English Forced",
+                "-metadata:s:s:1", "language=por", "-metadata:s:s:1", "title=Portuguese",
+                "-metadata:s:s:2", "language=fre",
+                "-disposition:s:0", "default+forced", "-disposition:s:1", "0", "-disposition:s:2", "0",
+                "-attach", str(attachment), "-metadata:s:t:0", "mimetype=text/plain", str(target)]
+    subprocess.run(command, check=True, capture_output=True, timeout=30)
+    workspace = tmp_path / "workspace"
+    (workspace / "jobs").mkdir(parents=True)
+    config = Settings(media_backend="filesystem", movies_root=movies, shows_root=None,
+                      cartoons_root=None, cartoons_filmes_root=None,
+                      workspace_root=workspace, database_path=tmp_path / "data" / "state.sqlite3")
+    return config, target
+
+
+def preview(client):
+    item = client.get("/api/library").json()["movies"][0]
+    return item, client.get(f"/api/media/movie/{item['id']}/subtitles").json()
+
+
+def payload(item, plan, keep):
+    return {"scope": "movie", "media_id": item["id"], "revision_id": plan["revision_id"],
+            "keep_indices": keep}
+
+
+def run_job(config, job_id):
+    processor = build_media_processor(config, process_role="worker", worker_backend="remux")
+    worker = processor.queue.worker
+    job = processor.queue.claim_next("remux")
+    assert job and job.id == job_id
+    worker._run_job(job)
+    return processor.queue.repository.get(job_id)
+
+
+def test_real_remux_preserves_video_audio_subtitles_flags_attachments_chapters_and_revision(library):
+    config, target = library
+    original = raw_probe("ffprobe", target)
+    kept_original = [s for s in original["streams"] if s["codec_type"] in ("video", "audio")
+                     or (s["codec_type"] == "subtitle" and s["tags"]["language"] in ("eng", "por"))]
+    hashes = [streamhash(target, s["index"], "ffmpeg") for s in kept_original]
+    sidecar = target.with_suffix(".pt.srt")
+    sidecar.write_text("External subtitles must not change.")
+    with acquire_lane(config.database_path, "remux"), TestClient(create_app(config=config)) as client:
+        assert scan(client).json()["state"] == "completed"
+        item, plan = preview(client)
+        assert plan["eligible"], (plan["reasons"], item.get("hdr"), original["streams"][0])
+        assert len(plan["tracks"]) == 3
+        assert 'id="subtitles-dialog"' in client.get("/movies").text
+        assert 'data-subtitles' in client.get("/movies").text
+        keep = [s["index"] for s in plan["tracks"] if s["language"] in ("eng", "por")]
+        request = payload(item, plan, keep)
+        response = client.post("/api/subtitle-cleanup", json=request)
+        assert response.status_code == 201, response.text
+        job = response.json()
+        assert job["preset"] is None and job["backend"] == "remux"
+        assert job["subtitle_removed_count"] == 1
+        assert client.post("/api/subtitle-cleanup", json=request).status_code == 409
+        assert client.post("/api/queue", json={"scope": "movie", "media_ids": [item["id"]],
+                          "preset_id": "movie-streaming-quality"}).json()["excluded"]
+        assert any(l["backend"] == "remux" and l["queued"][0]["id"] == job["id"]
+                   for l in client.get("/api/queue").json()["lanes"])
+        result = run_job(config, job["id"])
+        assert result.status == "completed", (result.error_message, result.validation_errors)
+        assert result.source_replaced and result.output_path == str(target)
+        assert result.preset is None
+        new_item, new_plan = preview(client)
+        assert new_item["id"] == item["id"]
+        assert new_item["revision_id"] != item["revision_id"]
+        assert len(new_plan["tracks"]) == 2
+        assert client.post("/api/subtitle-cleanup", json=request).status_code == 409
+        out = raw_probe("ffprobe", target)
+        actual = [s for s in out["streams"] if s["codec_type"] != "attachment"]
+        assert [streamhash(target, s["index"], "ffmpeg") for s in actual] == hashes
+        assert [s["tags"]["language"] for s in actual if s["codec_type"] == "subtitle"] == ["eng", "por"]
+        assert actual[-2]["disposition"]["forced"] == 1
+        assert actual[-2]["disposition"]["default"] == 1
+        assert actual[-1]["disposition"]["default"] == 0
+        assert out["chapters"][0]["tags"]["title"] == "Chapter 1"
+        assert next(s["extradata_hash"] for s in out["streams"] if s["codec_type"] == "attachment") == next(
+            s["extradata_hash"] for s in original["streams"] if s["codec_type"] == "attachment")
+        assert sidecar.read_text() == "External subtitles must not change."
+        assert not list(target.parent.glob(".*.kompressor-*"))
+        assert client.post(f"/api/queue/{job['id']}/replace-source").status_code == 409
+
+
+def test_removing_all_requires_explicit_confirmation_and_validation_failure_preserves_original(library, monkeypatch):
+    config, target = library
+    before = target.read_bytes()
+    with acquire_lane(config.database_path, "remux"), TestClient(create_app(config=config)) as client:
+        assert scan(client).json()["state"] == "completed"
+        item, plan = preview(client)
+        request = payload(item, plan, [])
+        assert client.post("/api/subtitle-cleanup", json=request).status_code in (400, 409, 422)
+        response = client.post("/api/subtitle-cleanup", json={**request, "confirm_remove_all": True})
+        assert response.status_code == 201, response.text
+        from app.workers import subtitle_remux
+        monkeypatch.setattr(subtitle_remux, "metadata_errors", lambda *args: ["Injected validation mismatch"])
+        result = run_job(config, response.json()["id"])
+        assert result.status == "failed"
+        assert "Injected validation mismatch" in result.error_message
+        assert target.read_bytes() == before
+        assert not list(target.parent.glob(".*.kompressor-*"))
+
+
+def test_queued_remux_cannot_use_unknown_indices_and_restarts_from_zero(library):
+    config, target = library
+    before = target.read_bytes()
+    with acquire_lane(config.database_path, "remux"), TestClient(create_app(config=config)) as client:
+        assert scan(client).json()["state"] == "completed"
+        item, plan = preview(client)
+        keep = [plan["tracks"][0]["index"]]
+        for invalid in ([0], [999], keep + keep, [s["index"] for s in plan["tracks"]]):
+            assert client.post("/api/subtitle-cleanup", json=payload(item, plan, invalid)).status_code == 409
+        response = client.post("/api/subtitle-cleanup", json=payload(item, plan, keep))
+        assert response.status_code == 201, response.text
+        id = response.json()["id"]
+        first = build_media_processor(config, process_role="worker", worker_backend="remux")
+        assert first.queue.claim_next("remux").id == id
+        assert first.queue.repository.get(id).status == "encoding"
+        restarted = build_media_processor(config, process_role="worker", worker_backend="remux")
+        job = restarted.queue.repository.get(id)
+        assert job.status == "queued" and job.progress == 0
+        assert job.subtitle_keep_indices == keep
+        assert target.read_bytes() == before
+        assert client.post("/api/queue/workers/remux/pause").status_code == 200
+        assert restarted.queue.claim_next("remux") is None
+        assert client.post("/api/queue/workers/remux/resume").status_code == 200
+        assert restarted.queue.claim_next("remux").id == id
+
+
+def test_hardlinked_source_refused_before_any_mutation(library):
+    config, target = library
+    os.link(target, target.parent / "Other (2020).mkv")
+    before = target.read_bytes()
+    with acquire_lane(config.database_path, "remux"), TestClient(create_app(config=config)) as client:
+        assert scan(client).json()["state"] == "completed"
+        item, plan = preview(client)
+        assert not plan["eligible"]
+        assert "hardlink" in " ".join(plan["reasons"]).lower()
+        assert client.post("/api/subtitle-cleanup", json=payload(item, plan, [plan["tracks"][0]["index"]])).status_code == 409
+        assert target.read_bytes() == before
+
+
+def test_remux_policy_is_separate_from_compression_and_protects_dynamic_hdr():
+    from app.models.media import Movie
+    from app.models.probe import MediaProbeResult, StreamFacts
+    probe = MediaProbeResult(container="matroska,webm", streams=[
+        StreamFacts(index=0, kind="video", codec="hevc"),
+        StreamFacts(index=1, kind="subtitle", codec="subrip"),
+        StreamFacts(index=2, kind="subtitle", codec="subrip")])
+    item = Movie(id="movie", revision_id="revision", name="REMUX", source="REMUX",
+                 path="/media/movie.mkv", width=1920, height=1080, resolution="1080p",
+                 video_codec="hevc", video_bitrate=None, duration_seconds=10,
+                 size=1000, hardlinks=1, probe=probe, processing_supported=False)
+    assert not subtitle_reasons(item, ["Preserve Audio", "Preserve Video"], [1])
+    assert subtitle_reasons(item, ["Preserve A/V"], [1])
+    for hdr in ("dolby_vision", "dolby_vision_hdr10", "hdr10plus", "unknown", "hlg"):
+        assert subtitle_reasons(item.model_copy(update={"hdr": hdr}), [], [1])
+
+
+def test_mkvtoolnix_ids_are_not_ffprobe_indices():
+    raw = {"streams": [{"index": 0, "codec_type": "video"},
+                       {"index": 7, "codec_type": "subtitle"},
+                       {"index": 9, "codec_type": "subtitle"}]}
+    mkv = {"tracks": [{"id": 20, "type": "video"}, {"id": 21, "type": "subtitles"},
+                      {"id": 22, "type": "subtitles"}]}
+    args, tracks = mkv_plan("mkvmerge", Path("/movie.mkv"), raw, mkv, [9])
+    assert args[args.index("--subtitle-tracks") + 1] == "22"
+    assert [t["id"] for t in tracks] == [20, 22]
+    args, _ = mkv_plan("mkvmerge", Path("/movie.mkv"), raw, mkv, [])
+    assert "--no-subtitles" in args
+    with pytest.raises(Conflict):
+        retained_streams(raw, [20])

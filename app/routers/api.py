@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 
 from app.dependencies import Processor
 from app.models.queue import SUBTITLES_AND_METADATA, ChosenVideoBitrate
+from app.models.subtitles import SubtitleCleanupRequest
 
 
 router = APIRouter()
@@ -74,3 +75,13 @@ def scan_status(processor: Processor):
 @router.get("/api/settings/runtime")
 def runtime_settings(processor: Processor):
     return processor.get_runtime_settings()
+
+
+@router.get("/api/media/{scope}/{media_id}/subtitles")
+def subtitles(processor: Processor, scope: Literal["movie", "show"], media_id: str):
+    return processor.subtitle_preview(media_id, scope)
+
+
+@router.post("/api/subtitle-cleanup", status_code=201)
+def subtitle_cleanup(processor: Processor, payload: SubtitleCleanupRequest):
+    return processor.queue_subtitle_cleanup(payload)

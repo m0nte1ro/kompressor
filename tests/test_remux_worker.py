@@ -55,6 +55,6 @@ def test_runtime_status_is_liveness_not_job_availability(tmp_path, monkeypatch):
         status = remux.remux_status(database, "mkvmerge", filesystem=True)
         assert status["state"] == "idle"
         assert status["running"] is True
-        assert status["accepting_jobs"] is False
+        assert status["accepting_jobs"] is True
         assert status["mkvmerge_available"] is True
         assert remux.remux_status(database, "mkvmerge", filesystem=False)["state"] == "disabled"

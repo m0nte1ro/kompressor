@@ -6,7 +6,9 @@ let stopped = false;
 let manualScanRequested = false;
 const buttons = $$('[data-scan-library]');
 const live = $('#discovery-status');
-const isLibrary = ['movies', 'shows'].includes(document.body.dataset.page);
+const isLibrary = ['movies', 'shows', 'cartoons', 'cartoons-filmes'].includes(document.body.dataset.page);
+let remuxDirty = false;
+window.addEventListener('remux-completed', () => { remuxDirty = true; });
 
 async function updateLibrary() {
   // Same-origin Jinja output supplies escaping and policy results. No policy in JS.
@@ -89,9 +91,10 @@ async function poll() {
     if (report.backend === 'seed') {stopped = true; return;}
     showReport(report);
     const current = `${report.scan_id || ''}:${report.generation}`;
-    if (isLibrary && current !== version && !document.querySelector('dialog[open]')) {
+    if (isLibrary && (current !== version || remuxDirty) && !document.querySelector('dialog[open]')) {
       await updateLibrary();
       version = current;
+      remuxDirty = false;
     }
     if (manualScanRequested && report.state === 'completed') {
       manualScanRequested = false;

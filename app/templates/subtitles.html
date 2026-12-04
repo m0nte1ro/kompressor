@@ -1,0 +1,43 @@
+<dialog id="subtitles-dialog" aria-labelledby="subtitles-title">
+  <form id="subtitles-form">
+    <header class="dialog-head">
+      <div><h2 id="subtitles-title">Manage subtitles</h2><p class="muted" id="subtitles-name"></p></div>
+      <button type="button" data-subtitles-close aria-label="Close subtitles dialog">×</button>
+    </header>
+    <div class="dialog-body">
+      <p class="muted" id="subtitles-source"></p>
+      <div class="impact subtitle-impact" aria-live="polite">
+        <div><small>Total tracks</small><strong id="subtitles-total">—</strong></div>
+        <div><small>Keep</small><strong class="saving" id="subtitles-kept">—</strong></div>
+        <div><small>Remove</small><strong id="subtitles-removed">—</strong></div>
+      </div>
+      <p class="notice">Checked tracks are kept. Unchecked tracks will be removed. Video and all audio are copied without re-encoding; external subtitles are not touched.</p>
+      <div class="actions subtitle-actions">
+        <button type="button" data-subtitles-select="all">Select all</button>
+        <button type="button" data-subtitles-select="none">Deselect all</button>
+        <button type="button" data-subtitles-select="preferred">Keep English + Portuguese</button>
+        <label class="sr-only" for="subtitles-search">Filter subtitle tracks</label>
+        <input type="search" id="subtitles-search" placeholder="Language, title or codec…">
+      </div>
+      <div class="table-wrap subtitle-table">
+        <table>
+          <caption class="sr-only">Embedded subtitle tracks</caption>
+          <thead><tr>
+            <th scope="col"><input type="checkbox" id="subtitles-select-all" aria-label="Keep all subtitle tracks"></th>
+            <th scope="col">Stream</th><th scope="col">Language</th><th scope="col">Codec</th>
+            <th scope="col">Title</th><th scope="col">Flags</th>
+          </tr></thead>
+          <tbody id="subtitles-rows"></tbody>
+        </table>
+      </div>
+      <p id="subtitles-empty" class="muted" hidden>No matching subtitle tracks.</p>
+      <p id="subtitles-warnings" class="notice" role="status" hidden></p>
+      <p id="subtitles-status" class="notice" role="status"></p>
+      <p id="subtitles-error" class="notice error" role="alert" hidden></p>
+    </div>
+    <footer class="dialog-foot">
+      <button type="button" data-subtitles-close>Cancel</button>
+      <button type="submit" class="danger" id="subtitles-submit" disabled>Remove 0 tracks</button>
+    </footer>
+  </form>
+</dialog>

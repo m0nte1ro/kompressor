@@ -52,6 +52,7 @@ if (workerForm) {
           timezone: workerForm.elements.timezone.value,
           cpu: lane('cpu'),
           gpu: lane('gpu'),
+          ...(workerForm.elements.remux_quiet_start ? {remux: lane('remux')} : {}),
         }),
       });
       status.textContent = 'Saved';

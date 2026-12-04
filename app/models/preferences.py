@@ -53,6 +53,7 @@ class WorkerSettings(BaseModel):
     timezone: str = Field(default="UTC", min_length=1, max_length=100)
     cpu: WorkerLaneSettings = Field(default_factory=WorkerLaneSettings)
     gpu: WorkerLaneSettings = Field(default_factory=WorkerLaneSettings)
+    remux: WorkerLaneSettings = Field(default_factory=WorkerLaneSettings)
 
     @model_validator(mode="before")
     @classmethod

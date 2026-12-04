@@ -4,6 +4,7 @@ import './settings.js';
 import './discovery.js';
 import {setupTags} from './tags.js';
 import {compressionModal} from './compression.js';
+import {setupSubtitles} from './subtitles.js';
 import {renderAnalysis, renderHistory, renderQueue} from './queue.js';
 
 let queue = {lanes: [], history: [], pending_count: 0};
@@ -59,6 +60,7 @@ window.addEventListener('table-updated', event => {
 });
 
 let refreshRevision = 0;
+let seenCompletedRemux = null;
 let mutating = false;
 const library = $('#library');
 let rows = $$('.media-row');
@@ -113,7 +115,7 @@ function renderLibraryQueue() {
     if (row.dataset.queueState === key) continue;
     row.dataset.queueState = key;
     const state = $('.job-state', row);
-    state.innerHTML = job ? `<span class="badge blue">${esc(job.status)}</span>` : '';
+    state.innerHTML = job ? `<span class="badge blue">${job.kind === 'subtitle_cleanup' ? 'Subtitles · ' : ''}${esc(job.status)}</span>` : '';
     $('.row-action', row).innerHTML = job
       ? job.status === 'queued'
         ? `<button data-action="remove" aria-label="Remove ${esc(row.dataset.name)} from queue">× Remove</button>`
@@ -135,8 +137,14 @@ async function refreshQueue() {
       : control?.paused ? 'paused'
       : control?.quiet_active ? 'quiet hours'
       : lane.active?.status ?? 'idle';
-    $(`#${lane.backend}-state`).textContent = `${lane.backend.toUpperCase()} · ${state}`;
+    const pill = $(`#${lane.backend}-state`);
+    if (pill) { pill.textContent = `${lane.backend.toUpperCase()} · ${state}`; pill.hidden = false; }
   });
+  const completedRemux = new Set(queue.history.filter(job => job.kind === 'subtitle_cleanup' && job.source_replaced && job.status === 'completed').map(job => job.id));
+  if (seenCompletedRemux && [...completedRemux].some(id => !seenCompletedRemux.has(id))) {
+    window.dispatchEvent(new Event('remux-completed'));
+  }
+  seenCompletedRemux = completedRemux;
   renderQueue(queue);
   renderHistory(queue);
   if ($('#analysis-status')) renderAnalysis(await api('/api/queue/analysis/status'));
@@ -168,6 +176,7 @@ setupTags(() => selected().map(row => ({kind: library.dataset.scope === 'movie' 
 
 if (library) {
   const open = compressionModal(library.dataset.scope, refreshQueue);
+  setupSubtitles(library, refreshQueue);
   $('#search').addEventListener('input', filterRows);
   $('#filter').addEventListener('change', filterRows);
   $('#select-all').addEventListener('change', event => {
