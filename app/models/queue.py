@@ -1,6 +1,6 @@
 from typing import Annotated, Literal
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
 from app.models.media import MediaScope
 from app.models.preset import CompressionPreset, EncoderBackend
@@ -82,8 +82,11 @@ class QueueJob(BaseModel):
     media_id: str
     scope: MediaScope
     name: str
-    backend: EncoderBackend
-    preset: CompressionPreset
+    backend: EncoderBackend | Literal["remux"]
+    preset: CompressionPreset | None = None
+    kind: Literal["encode", "subtitle_cleanup"] = "encode"
+    subtitle_keep_indices: list[int] = Field(default_factory=list)
+    subtitle_removed_count: int = Field(default=0, ge=0)
     preserve_audio: bool
     requested_preserve_audio: bool | None = None
     preserve_subtitles_and_metadata: bool = Field(validation_alias=SUBTITLES_AND_METADATA)
@@ -131,6 +134,20 @@ class QueueJob(BaseModel):
     validation_errors: list[str] = Field(default_factory=list)
     cancel_requested: bool = False
     cancel_reason: str | None = None
+
+    @model_validator(mode="after")
+    def matching_job_type(self):
+        if self.kind == "subtitle_cleanup":
+            if (self.backend != "remux" or self.preset is not None
+                    or self.execution_mode != "real" or not self.replace_source
+                    or not self.preserve_audio or not self.preserve_subtitles_and_metadata
+                    or self.subtitle_removed_count < 1
+                    or len(set(self.subtitle_keep_indices)) != len(self.subtitle_keep_indices)
+                    or any(i < 0 for i in self.subtitle_keep_indices)):
+                raise ValueError("Invalid subtitle cleanup job.")
+        elif self.backend == "remux" or self.preset is None:
+            raise ValueError("An encode requires a CPU/GPU preset.")
+        return self
 
     def move_to(self, status: JobStatus) -> None:
         """Change status along JOB_TRANSITIONS; staying in the same status is allowed."""

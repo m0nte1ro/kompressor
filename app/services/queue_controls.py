@@ -11,6 +11,8 @@ class WorkerControls(QueueParts):
         if self.controls is None:
             return None
         snapshot = self.controls.snapshot()
+        if self.execution_mode != "real":
+            snapshot["lanes"].pop("remux", None)
         for backend, lane in snapshot["lanes"].items():
             available = backend in self.supported_backends
             lane["available"] = available
@@ -57,6 +59,7 @@ class WorkerControls(QueueParts):
             settings = settings.model_copy(update={
                 "cpu": settings.cpu.model_copy(update={"paused": current.cpu.paused}),
                 "gpu": settings.gpu.model_copy(update={"paused": current.gpu.paused}),
+                "remux": (settings.remux if "remux" in settings.model_fields_set else current.remux).model_copy(update={"paused": current.remux.paused}),
             })
             self.controls.save(settings)
             snapshot = self._worker_snapshot()
@@ -69,7 +72,7 @@ class WorkerControls(QueueParts):
     def set_worker_paused(self, backend: str, paused: bool) -> dict:
         if self.controls is None:
             raise InvalidOperation("Worker controls are unavailable.")
-        if backend not in {"cpu", "gpu"}:
+        if backend not in {"cpu", "gpu", "remux"} or (backend == "remux" and self.execution_mode != "real"):
             raise InvalidOperation("Unknown worker backend.")
         with self.lock:
             self.controls.set_paused(backend, paused)
@@ -86,7 +89,7 @@ class WorkerControls(QueueParts):
         with self.lock:
             self.controls.pause_all()
             if stop_active:
-                for backend in ("cpu", "gpu"):
+                for backend in ("cpu", "gpu", "remux"):
                     self.stop_active_backend(backend, reason="user_stop")
             snapshot = self._worker_snapshot()
             assert snapshot is not None

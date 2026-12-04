@@ -25,7 +25,7 @@ class QueueHistory(QueueParts):
         replacement = check(reference) if check and reference is not None else []  # Before the lock.
         with self.lock, self.repository.transaction():
             kept = self._find(job_id)
-            if (kept.execution_mode != "real" or kept.status != "completed" or kept.replace_source
+            if (kept.kind != "encode" or kept.execution_mode != "real" or kept.status != "completed" or kept.replace_source
                     or kept.source_replaced or not kept.output_path):
                 raise QueueConflict("Only completed keep-original real encodes with a kept output can replace their source.")
             if any(j.media_id == kept.media_id and j.scope == kept.scope for j in self.repository.pending()):
@@ -61,7 +61,7 @@ class QueueHistory(QueueParts):
     def analysis_target(self, job_id: str):
         """Source/output pair of a kept keep-original output, for History quality tools."""
         job = self._find(job_id)
-        if (job.execution_mode != "real" or job.status != "completed" or job.replace_source
+        if (job.kind != "encode" or job.execution_mode != "real" or job.status != "completed" or job.replace_source
                 or job.source_replaced or not job.output_path):
             raise QueueConflict("Comparisons need a completed keep-original encode whose output is still kept.")
         resolve = getattr(self.worker, "analysis_target", None)

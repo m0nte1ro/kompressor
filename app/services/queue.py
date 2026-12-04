@@ -12,6 +12,8 @@ from typing import Literal
 from uuid import uuid4
 
 from app.models.queue import EnqueueRequest, Priority, QueueJob
+from app.models.subtitles import SubtitleCleanupRequest
+from app.services.subtitles import subtitle_tracks, subtitle_reasons
 from app.repositories.base import QueueRepository
 from app.services.catalog import CatalogService
 from app.services.errors import InvalidOperation
@@ -57,6 +59,9 @@ class QueueService(QueueHistory, QueueRecovery, RealJobLifecycle, WorkerControls
         refresh = getattr(self.worker, "refresh_availability", None)
         if refresh is not None:
             self.supported_backends = frozenset(refresh())
+        remux_available = getattr(self.worker, 'remux_available', None)
+        if remux_available is not None and remux_available():
+            self.supported_backends = self.supported_backends | {'remux'}
 
     @staticmethod
     def _payload(job: QueueJob) -> dict:
@@ -111,7 +116,7 @@ class QueueService(QueueHistory, QueueRecovery, RealJobLifecycle, WorkerControls
         with self.lock:
             jobs = self.repository.get_all()
             lanes = []
-            for backend in ("cpu", "gpu"):
+            for backend in (("cpu", "gpu", "remux") if self.execution_mode == "real" else ("cpu", "gpu")):
                 active = next((j for j in jobs if j.backend == backend and j.status in ACTIVE), None)
                 lanes.append({
                     "backend": backend,
@@ -229,6 +234,60 @@ class QueueService(QueueHistory, QueueRecovery, RealJobLifecycle, WorkerControls
             if wake:
                 wake()
         return {"added": added, "excluded": excluded}
+
+    def subtitle_preview(self, media_id: str, scope: str) -> dict:
+        self.refresh_runtime_availability()
+        entry = self.catalog.find(media_id, scope)
+        item = entry.item
+        tracks = subtitle_tracks(item.probe)
+        reasons = subtitle_reasons(item, entry.tags)
+        if self.execution_mode != "real":
+            reasons.append("Seed mode is read-only for subtitle cleanup.")
+        elif "remux" not in self.supported_backends:
+            reasons.append("The remux worker is unavailable.")
+        if any(j.media_id == media_id and j.scope == scope for j in self.repository.pending()):
+            reasons.append("Already queued or active.")
+        return {"name": entry.name, "revision_id": item.revision_id, "resolution": item.resolution,
+                "size": item.size, "codec": item.video_codec, "hdr": item.hdr,
+                "tracks": [s.model_dump() for s in tracks], "metadata_known": item.probe is not None,
+                "reasons": list(dict.fromkeys(reasons)), "eligible": not reasons}
+
+    def enqueue_subtitle_cleanup(self, request: SubtitleCleanupRequest) -> dict:
+        self.refresh_runtime_availability()
+        if self.execution_mode != "real" or "remux" not in self.supported_backends:
+            raise InvalidOperation("The filesystem remux worker is unavailable.")
+        if not request.keep_indices and not request.confirm_remove_all:
+            raise InvalidOperation("Removing every embedded subtitle requires explicit confirmation.")
+        replacement = self._replacement_checks([request.media_id], request.scope)
+        with self.lock, self.repository.transaction():
+            entry = self.catalog.find(request.media_id, request.scope)
+            item = entry.item
+            if item.revision_id != request.revision_id:
+                raise QueueConflict("The file revision changed; reopen the subtitles dialog.")
+            reasons = subtitle_reasons(item, entry.tags, request.keep_indices)
+            if any(j.media_id == request.media_id and j.scope == request.scope
+                   for j in self.repository.pending()):
+                reasons.append("Already queued or active.")
+            reference = self.worker.capture_source_reference(item)
+            if reference is None or not reference.captured:
+                reasons.append("No captured source identity.")
+            if reasons:
+                raise QueueConflict(" ".join(reasons))
+            job = QueueJob(
+                id=str(uuid4()), media_id=item.id, scope=entry.scope, name=entry.name,
+                backend="remux", kind="subtitle_cleanup", preset=None, preserve_audio=True,
+                preserve_subtitles_and_metadata=True, source_size=item.size,
+                estimated_output_size=None, estimated_saving=None, estimate_basis="measured_only",
+                source_codec=item.video_codec, execution_mode="real", source_file_id=item.id,
+                source_revision_id=item.revision_id, source_reference=reference, replace_source=True,
+                subtitle_keep_indices=sorted(request.keep_indices),
+                subtitle_removed_count=len(subtitle_tracks(item.probe)) - len(request.keep_indices),
+                created_at=now())
+            reasons = self.worker.enqueue_reasons(item, job, replacement=replacement.get(item.id, []))
+            if reasons:
+                raise QueueConflict(" ".join(reasons))
+            self.repository.add(job)
+            return self._payload(job)
 
     def _replacement_checks(self, media_ids: list[str], scope) -> dict[str, list[str]]:
         """replacement_check() for each item's current source, before a transaction opens."""
@@ -397,6 +456,32 @@ class QueueService(QueueHistory, QueueRecovery, RealJobLifecycle, WorkerControls
                     # A dropped mount is not a verdict: re-check once the root is back.
                     if WAITING_FOR_ROOT not in job.reasons:
                         job.reasons = [*job.reasons, WAITING_FOR_ROOT]
+                        self.repository.save(job)
+                    continue
+                if job.kind == "subtitle_cleanup":
+                    if job.status == "stopping":
+                        continue
+                    try:
+                        entry = self.catalog.find(job.media_id, job.scope)
+                        reasons = subtitle_reasons(entry.item, entry.tags, job.subtitle_keep_indices)
+                        if job.source_revision_id != entry.item.revision_id:
+                            reasons.append("Source revision changed after selection.")
+                        if job.status == "queued":
+                            reasons.extend(self.worker.enqueue_reasons(
+                                entry.item, job, replacement=storage.replacement.get(job.id, [])))
+                    except LookupError as error:
+                        reasons = [str(error)]
+                    if reasons:
+                        job.reasons = list(dict.fromkeys(reasons))
+                        if job.status in ACTIVE:
+                            self._request_cancel(job, "policy_changed")
+                            stop_after_commit.append(job.id)
+                        else:
+                            job.move_to("blocked")
+                            job.finished_at = now()
+                        self.repository.save(job)
+                    elif WAITING_FOR_ROOT in job.reasons:
+                        job.reasons = [r for r in job.reasons if r != WAITING_FOR_ROOT]
                         self.repository.save(job)
                     continue
                 before = job.model_dump()

@@ -29,6 +29,7 @@ class WorkerControlService:
         return self.save(settings.model_copy(update={
             "cpu": settings.cpu.model_copy(update={"paused": paused}),
             "gpu": settings.gpu.model_copy(update={"paused": paused}),
+            "remux": settings.remux.model_copy(update={"paused": paused}),
         }))
 
     def pause_all(self) -> WorkerSettings:
@@ -76,7 +77,7 @@ class WorkerControlService:
     def snapshot(self, at: datetime | None = None) -> dict:
         settings = self.get()
         lanes = {}
-        for backend in ("cpu", "gpu"):
+        for backend in ("cpu", "gpu", "remux"):
             lane = getattr(settings, backend)
             quiet = self._quiet_active(settings, backend, at)
             lanes[backend] = {

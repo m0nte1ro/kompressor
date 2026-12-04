@@ -40,7 +40,7 @@ class QueueRecovery(QueueParts):
                     current.measured_saving = (current.source_size - current.output_size
                                                if current.output_size is not None else None)
                     current.reasons = [*current.reasons, "Completed after a worker restart. " + detail]
-                elif outcome != "manual" and self._keepable_output(current):
+                elif outcome != "manual" and current.kind == "encode" and self._keepable_output(current):
                     # A stop during the copy must not throw away a validated encode:
                     # keep it as a keep-original result that History can swap in.
                     assert current.output_path is not None
