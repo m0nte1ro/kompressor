@@ -401,7 +401,7 @@ class FFmpegEncoder:
             counts[index] += 1
 
         command = [ffprobe, "-v", "error", "-protocol_whitelist", "file,pipe",
-                   "-show_packets", "-show_data_hash", "sha256", "-show_entries",
+                   "-nofind_stream_info", "-show_packets", "-show_data_hash", "sha256", "-show_entries",
                    "packet=stream_index,size,data_hash", "-of", "compact=p=0:nk=0",
                    "-i", str(path)]
         _, stderr, code = self._run_owned(job_id, command, "verify retained packets",

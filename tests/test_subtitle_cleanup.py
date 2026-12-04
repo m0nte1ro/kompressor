@@ -20,7 +20,7 @@ from tests.test_filesystem_discovery import scan
 
 
 @pytest.fixture
-def library(tmp_path):
+def library(tmp_path, request):
     if any(not shutil.which(binary) for binary in ("ffmpeg", "ffprobe", "mkvmerge")):
         pytest.skip("FFmpeg and MKVToolNix are required for real-media tests.")
     movies = tmp_path / "movies"
@@ -41,13 +41,25 @@ def library(tmp_path):
                "-f", "lavfi", "-i", "sine=frequency=660:duration=2"]
     for p in subtitles:
         command += ["-i", str(p)]
-    command += ["-f", "ffmetadata", "-i", str(chapters),
-                "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:s", "-map", "4:s", "-map", "5:s",
-                "-map_metadata", "6", "-map_chapters", "6",
-                "-c:v", "libx264", "-pix_fmt", "yuv420p",
-                "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709",
-                "-color_range", "tv", "-color_primaries", "bt709",
-                "-color_trc", "bt709", "-colorspace", "bt709",
+    profile = getattr(request, "param", "sdr")
+    if profile == "sdr":
+        video_options = ["-c:v", "libx264", "-pix_fmt", "yuv420p",
+                         "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709",
+                         "-color_range", "tv", "-color_primaries", "bt709",
+                         "-color_trc", "bt709", "-colorspace", "bt709"]
+    else:
+        transfer = "arib-std-b67" if profile == "hlg" else "smpte2084"
+        x265 = f"pools=1:frame-threads=1:log-level=error:colorprim=bt2020:transfer={transfer}:colormatrix=bt2020nc"
+        if profile != "hlg":
+            x265 += ":hdr10=1:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400"
+        video_options = ["-c:v", "libx265", "-pix_fmt", "yuv420p10le",
+                         "-x265-params", x265, "-color_range", "tv",
+                         "-color_primaries", "bt2020", "-color_trc", transfer, "-colorspace", "bt2020nc"]
+    command += ["-f", "ffmetadata", "-i", str(chapters), "-map", "0:v"]
+    if profile == "hdr10-two-video":
+        command += ["-map", "0:v"]
+    command += ["-map", "1:a", "-map", "2:a", "-map", "3:s", "-map", "4:s", "-map", "5:s",
+                "-map_metadata", "6", "-map_chapters", "6", *video_options,
                 "-c:a", "aac", "-c:s", "srt",
                 "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=por",
                 "-metadata:s:s:0", "language=eng", "-metadata:s:s:0", "title=English Forced",
@@ -55,7 +67,14 @@ def library(tmp_path):
                 "-metadata:s:s:2", "language=fre",
                 "-disposition:s:0", "default+forced", "-disposition:s:1", "0", "-disposition:s:2", "0",
                 "-attach", str(attachment), "-metadata:s:t:0", "mimetype=text/plain", str(target)]
-    subprocess.run(command, check=True, capture_output=True, timeout=30)
+    subprocess.run(command, check=True, capture_output=True, timeout=45)
+    if profile != "sdr":
+        # Establish a normal MKVToolNix-authored HDR source (as found in UHD
+        # REMUX libraries); the second mux must preserve this signalling.
+        normalized = tmp_path / "normalized.mkv"
+        subprocess.run(["mkvmerge", "-o", str(normalized), str(target)],
+                       check=True, capture_output=True, timeout=30)
+        os.replace(normalized, target)
     workspace = tmp_path / "workspace"
     (workspace / "jobs").mkdir(parents=True)
     config = Settings(media_backend="filesystem", movies_root=movies, shows_root=None,
@@ -229,3 +248,59 @@ def test_mkvtoolnix_ids_are_not_ffprobe_indices():
     assert "--no-subtitles" in args
     with pytest.raises(Conflict):
         retained_streams(raw, [20])
+
+
+@pytest.mark.parametrize("library,expected_hdr,video_count", [
+    ("hdr10", "hdr10", 1), ("hlg", "hlg", 1), ("hdr10-two-video", "hdr10", 2),
+], indirect=["library"])
+def test_real_hevc_hdr_remux_preserves_every_video_track(library, expected_hdr, video_count):
+    from app.workers.ffmpeg import FFmpegEncoder
+    from app.workers.matroska_extensions import inspect_extensions, extension_errors
+    from app.workers.subtitle_remux import identify
+    config, target = library
+    original = raw_probe("ffprobe", target)
+    source_extensions = inspect_extensions(target)
+    with acquire_lane(config.database_path, "remux"), TestClient(create_app(config=config)) as client:
+        assert scan(client).json()["state"] == "completed"
+        item, plan = preview(client)
+        assert plan["hdr"] == expected_hdr
+        assert plan["eligible"], plan["reasons"]
+        keep = [s["index"] for s in plan["tracks"] if s["language"] in ("eng", "por")]
+        retained = retained_streams(original, keep)
+        expected = [streamhash(target, s["index"], "ffmpeg") for s in retained
+                    if s["codec_type"] != "attachment"]
+        response = client.post("/api/subtitle-cleanup", json=payload(item, plan, keep))
+        assert response.status_code == 201, response.text
+        result = run_job(config, response.json()["id"])
+        assert result.status == "completed", (result.error_message, result.validation_errors)
+        assert result.source_replaced
+        output = raw_probe("ffprobe", target)
+        videos = [s for s in output["streams"] if s["codec_type"] == "video"]
+        assert len(videos) == video_count
+        assert all(s["codec_name"] == "hevc" and s["pix_fmt"] == "yuv420p10le" for s in videos)
+        assert [streamhash(target, s["index"], "ffmpeg") for s in output["streams"]
+                if s["codec_type"] != "attachment"] == expected
+        uids = [t["properties"]["uid"] for t in identify("mkvmerge", target)["tracks"]]
+        assert not extension_errors(source_extensions, inspect_extensions(target), uids)
+        new_item, new_plan = preview(client)
+        assert new_item["revision_id"] != item["revision_id"]
+        assert new_plan["hdr"] == expected_hdr and len(new_plan["tracks"]) == 2
+
+
+def test_hdr_extension_failure_preserves_original(library, monkeypatch):
+    config, target = library
+    before = target.read_bytes()
+    with acquire_lane(config.database_path, "remux"), TestClient(create_app(config=config)) as client:
+        assert scan(client).json()["state"] == "completed"
+        item, plan = preview(client)
+        response = client.post("/api/subtitle-cleanup",
+                               json=payload(item, plan, [plan["tracks"][0]["index"]]))
+        assert response.status_code == 201, response.text
+        from app.workers import subtitle_remux
+        monkeypatch.setattr(subtitle_remux, "extension_errors",
+                            lambda *args: ["Dolby Vision configuration changed"])
+        result = run_job(config, response.json()["id"])
+        assert result.status == "failed"
+        assert "Dolby Vision configuration changed" in result.error_message
+        assert target.read_bytes() == before
+        assert not list(target.parent.glob(".*.kompressor-*"))

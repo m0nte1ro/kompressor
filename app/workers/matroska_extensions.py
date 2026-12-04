@@ -289,8 +289,11 @@ def inspect_extensions(path: Path, check: Callable[[], None] = lambda: None) -> 
             elif elem.id in (SEGMENT, 0x1A45DFA3):
                 raise _invalid("multiple Matroska segments are not supported.")
             f.seek(elem.end)
-        if segment.end != end:
-            raise _invalid("unexpected data after Segment.")
+        while f.tell() < end:
+            elem = _element(f, end)
+            if elem.unknown or elem.id not in GLOBAL:
+                raise _invalid("unexpected data after Segment.")
+            f.seek(elem.end)
     if not tracks or not set(counts) <= set(tracks):
         raise _invalid("missing track identity for a media block.")
     for number, (digest, count) in hashes.items():
