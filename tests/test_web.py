@@ -198,3 +198,15 @@ def test_history_marks_grown_outputs_red_and_offers_delete(client):
     assert "'saving larger'" in script and 'data-history-action="delete"' in script
     assert ".saving.larger { color: var(--red); }" in client.get("/static/app.css").text
     assert "/api/queue/history/" in client.get("/static/app.js").text
+
+
+def test_history_distinguishes_success_notes_and_actual_errors(client):
+    script = client.get("/static/queue.js").text
+    css = client.get("/static/app.css").text
+    assert "historyReasonClass(job, reason)" in script
+    assert "if (job.status !== 'completed') return 'reason';" in script
+    assert "Validated remux engine:|Lossless subtitle cleanup:" in script
+    assert "Fallback after rejected candidate:" in script
+    assert 'class="reason error"' in script
+    assert ".history-note.history-success { color: var(--green); }" in css
+    assert ".history-note.history-warning" in css
