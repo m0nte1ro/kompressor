@@ -137,3 +137,10 @@ on the target environment. The automated suite covers real SDR/HDR/HLG MKVs,
 all HDR policy classifications and synthetic binary DV extension fixtures
 (including deliberate config/payload corruption); synthetic fixtures are not
 a claim of full Dolby Vision playback certification.
+
+History displays successful remux notes in green, informational notes in muted
+text, fallback/recovery advisories in amber, and actual errors in red. Existing
+completed jobs are rendered the same way without modifying their records.
+Worker logs report elapsed time at source audit, remux, candidate audit, verified
+replacement and inventory refresh boundaries to help correlate slow I/O or
+memory pressure. These diagnostics do not change cache or swap policy.
