@@ -14,7 +14,7 @@ from app.models.queue import QueueJob, ReplacementJournal
 from app.services.errors import Conflict
 from app.services.reconciliation import ReconciliationService
 from app.services.subtitles import subtitle_reasons, subtitle_tracks
-from app.workers.ffmpeg import EncodingCancelled, FFmpegError, MKV_STATISTICS_TAGS, statistics_name
+from app.workers.ffmpeg import EncodingCancelled, FFmpegError, MKV_STATISTICS_TAGS, PacketAudit, statistics_name
 from app.workers.replacement import replacement_reasons
 from app.workers.matroska_extensions import inspect_extensions, extension_errors
 
@@ -138,18 +138,23 @@ def restore_track_headers(worker: RealEncoderWorker, job_id: str, path: Path,
                                                   str(path), *edits])
 
 
-def packet_errors(retained: list[dict], before: list[tuple[int, str]],
-                  after: list[tuple[int, str]]) -> list[str]:
+def packet_errors(retained: list[dict], before: list[PacketAudit],
+                  after: list[PacketAudit]) -> list[str]:
     streams = [s for s in retained if s["codec_type"] != "attachment"]
     if len(before) != len(streams) or len(after) != len(streams):
         return ["Retained packet digest count differs."]
     errors = []
     for stream, expected, actual in zip(streams, before, after):
-        if expected != actual:
-            label = f"stream #{stream['index']} ({stream['codec_type']}/{stream.get('codec_name', '?')})"
+        label = f"stream #{stream['index']} ({stream['codec_type']}/{stream.get('codec_name', '?')})"
+        if expected.count != actual.count or expected.payload != actual.payload:
             errors.append(f"Retained packet sequence differs for {label}: "
-                          f"{expected[0]} vs {actual[0]} packets; "
-                          f"SHA-256 {expected[1][:16]} vs {actual[1][:16]}.")
+                          f"{expected.count} vs {actual.count} packets; "
+                          f"SHA-256 {expected.payload[:16]} vs {actual.payload[:16]}.")
+        if expected.count == actual.count:
+            changed = [key.upper() for key in ("pts", "dts", "duration")
+                       if getattr(expected, key) != getattr(actual, key)]
+            if changed:
+                errors.append(f"Retained packet timing differs for {label}: {', '.join(changed)}.")
     return errors
 
 

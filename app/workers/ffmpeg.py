@@ -2,6 +2,7 @@
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
+from fractions import Fraction
 from hashlib import sha256
 from pathlib import Path
 import logging
@@ -135,6 +136,25 @@ class FFmpegOutput:
     stderr: str
     # Video frames ffmpeg reported writing; None when its progress never said.
     frames: int | None = None
+
+
+@dataclass(frozen=True)
+class PacketAudit:
+    count: int
+    payload: str
+    pts: str
+    dts: str
+    duration: str
+
+
+def _packet_time(value: str, time_base: Fraction) -> bytes:
+    # Compare exact seconds across different tick rates, without rounding away drift.
+    # An unavailable DTS (e.g. at the start of a B-frame stream) is distinct from 0.
+    if value == "N/A":
+        return b"N/A\n"
+    if not re.fullmatch(r"-?[0-9]+", value):
+        raise FFmpegError("Missing or invalid packet timing during remux verification.")
+    return f"{int(value) * time_base}\n".encode("ascii")
 
 
 class FFmpegEncoder:
@@ -369,21 +389,32 @@ class FFmpegEncoder:
         return [hashes[index] for index in range(len(selectors))]
 
     def remux_packet_hashes(self, job_id: str, ffprobe: str, path: Path,
-                            streams: list[dict]) -> list[tuple[int, str]]:
-        """Hash the ordered, exact demuxed packet sizes and SHA-256 values.
+                            streams: list[dict]) -> list[PacketAudit]:
+        """Hash ordered packet sizes, payload digests and timing independently per stream.
 
         Unlike an FFmpeg output muxer, ffprobe hashes the input packets directly.
         This covers all HEVC NAL bytes (including RPU and in-band enhancement
-        layer), preserves packet boundaries, and does not decode or re-encode.
+        layer) and preserves packet boundaries. Allow normal stream discovery so
+        ffprobe reports derived DTS and durations where available.
         Matroska opaque block additions are checked separately.
         """
-        indices = [s["index"] for s in streams if s["codec_type"] != "attachment"]
-        digests = {index: sha256() for index in indices}
-        counts = dict.fromkeys(indices, 0)
+        time_bases = {}
+        for stream in streams:
+            if stream["codec_type"] == "attachment":
+                continue
+            index = stream["index"]
+            try:
+                base = Fraction(stream["time_base"])
+                if base <= 0:
+                    raise ValueError
+            except (KeyError, ValueError, ZeroDivisionError, TypeError) as error:
+                raise FFmpegError(f"Invalid time base for stream #{index}.") from error
+            time_bases[index] = base
+        digests = {index: sha256() for index in time_bases}
+        timing = {index: {key: sha256() for key in ("pts", "dts", "duration")} for index in time_bases}
+        counts = dict.fromkeys(time_bases, 0)
 
         def packet(line: str) -> None:
-            # Compact format contains only the three requested numeric/hash
-            # fields, not tags or user-controlled text.
             if not line.strip():
                 return
             fields = dict(part.split("=", 1) for part in line.strip().split("|") if "=" in part)
@@ -398,11 +429,14 @@ class FFmpegEncoder:
             if not re.fullmatch(r"SHA256:[0-9a-f]{64}", digest) or not size.isdecimal():
                 raise FFmpegError("Missing or invalid packet digest during remux verification.")
             digests[index].update(f"{size}:{digest}\n".encode("ascii"))
+            for key, hasher in timing[index].items():
+                hasher.update(_packet_time(fields.get(key, ""), time_bases[index]))
             counts[index] += 1
 
         command = [ffprobe, "-v", "error", "-protocol_whitelist", "file,pipe",
-                   "-nofind_stream_info", "-show_packets", "-show_data_hash", "sha256", "-show_entries",
-                   "packet=stream_index,size,data_hash", "-of", "compact=p=0:nk=0",
+                   "-show_packets", "-show_data_hash", "sha256", "-show_entries",
+                   "packet=stream_index,size,data_hash,pts,dts,duration:packet_side_data=",
+                   "-of", "compact=p=0:nk=0",
                    "-i", str(path)]
         _, stderr, code = self._run_owned(job_id, command, "verify retained packets",
                                            "Packet verification was stopped.", stdout_line=packet)
@@ -410,7 +444,9 @@ class FFmpegEncoder:
             raise FFmpegError(f"Packet verification failed: {stderr.strip()[-2000:]}", code)
         if any(not counts[s["index"]] for s in streams if s["codec_type"] in ("video", "audio")):
             raise FFmpegError("Packet verification found an empty video/audio stream.")
-        return [(counts[index], digests[index].hexdigest()) for index in indices]
+        return [PacketAudit(counts[i], digests[i].hexdigest(), timing[i]["pts"].hexdigest(),
+                            timing[i]["dts"].hexdigest(), timing[i]["duration"].hexdigest())
+                for i in time_bases]
 
     def _run_owned(self, job_id: str, command: list[str], what: str,
                    stopped: str, progress_callback: Callable[[float, float], None] | None = None,
@@ -461,11 +497,13 @@ class FFmpegEncoder:
                     elif line.strip() == "progress=end":
                         progress_callback(99.0, monotonic() - started)
             process.wait()
-            reader.join()
         finally:
             watch.finish()
             if process.poll() is None:
                 self._terminate(process)
+            reader.join()
+            process.stdout.close()
+            process.stderr.close()
             with self._lock:
                 self._processes.pop(job_id, None)
                 cancelled = job_id in self._cancelled

@@ -53,8 +53,10 @@ review the selection and confirm removal.
 
 The dedicated remux worker uses FFmpeg stream copy with MKVToolNix fallback, copies every video and audio track
 and retains only the selected subtitles. No preset, minimum saving, CPU encode
-or GPU is needed. It validates retained stream SHA-256 hashes, metadata, chapter
-and attachment inventory before using the existing journalled source replacement.
+or GPU is needed. Before replacing the source, both engines must preserve the
+retained packets’ content (SHA-256), order, PTS, DTS and duration, as well as
+supported metadata, chapters and attachments. A timing mismatch identifies
+the original stream and affected fields in the rejection reason.
 Results appear in the Remux Queue and History. The new inventory revision keeps
 the same file identity and semantic tags; open the file again in your player
 and refresh Jellyfin metadata if needed. External subtitles are unchanged.

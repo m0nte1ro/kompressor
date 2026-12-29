@@ -53,8 +53,8 @@ any validation fails, discard that candidate and retry once with MKVToolNix
 using explicit subtitle selection and preserved track order. Both candidates
 must pass the same checks; the original is never edited by either engine.
 There is no decode/encode of retained tracks during remux. FFprobe may decode
-a small sample for metadata, and FFprobe hashes the retained input packets
-directly without decoding/re-encoding during verification. MKVToolNix warnings
+a small sample during stream discovery to determine timing. It hashes
+the demuxed packets directly, without re-encoding them. MKVToolNix warnings
 are treated as failures.
 
 Before replacing anything, compare the number, order, size and SHA-256 digest
@@ -77,6 +77,29 @@ the completed replacement and asks for a rescan rather than claiming the
 original was preserved. An interrupted non-swap job restarts from zero; a swap
 is recovered from its journal. An unknown recovery state needs manual review.
 The UI refreshes the library after observing the completed remux.
+
+## Packet timing checks
+
+Identical packet bytes can still play out of sync. During each existing packet
+scan, the worker also hashes the ordered presentation timestamps (PTS), decode
+timestamps (DTS) and durations separately for every retained video, audio and
+subtitle stream. FFprobe stream discovery stays enabled so it can resolve
+timings such as AAC durations. Only running hashes and counters are kept per
+stream. There is no extra full-file pass.
+
+Each integer tick value is multiplied by its stream time base as an exact
+fraction of a second. For example, 1,000 ticks at 1/1,000 and 90,000 ticks at
+1/90,000 both mean one second. There is no tolerance for an actual shift, even
+a constant offset. An explicit `N/A` must match `N/A` at the same position
+(e.g. initial DTS with reordered frames). This verifies availability, not an
+unknown timestamp. Missing fields, malformed values and invalid time bases
+fail validation. Removed tracks and external subtitles are outside this audit.
+
+A rejection such as `Retained packet timing differs for stream #8 (subtitle/subrip): PTS, DTS.`
+refers to the source index even if the output track was renumbered. A rejected
+FFmpeg candidate can still be followed by a validated MKVToolNix fallback.
+If neither passes, the original stays in place. Existing History records are
+not rechecked retroactively.
 
 ## API
 

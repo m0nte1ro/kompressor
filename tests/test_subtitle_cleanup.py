@@ -311,6 +311,7 @@ def test_hdr_extension_failure_preserves_original(library, monkeypatch):
 
 
 def test_ffmpeg_plan_maps_only_retained_streams_and_never_encodes():
+    from app.workers.ffmpeg import PacketAudit
     from app.workers.subtitle_remux import ffmpeg_plan, packet_errors
     streams = [{"index": 0, "codec_type": "video", "codec_name": "hevc"},
                {"index": 2, "codec_type": "subtitle", "codec_name": "subrip",
@@ -321,7 +322,9 @@ def test_ffmpeg_plan_maps_only_retained_streams_and_never_encodes():
     assert command[command.index("-c")+1] == "copy"
     assert command[command.index("-fflags")+1] == "-autobsf"
     assert command[command.index("-disposition:1")+1] == "default+forced"
-    errors = packet_errors(streams, [(2, "a"), (3, "b")], [(2, "x"), (3, "b")])
+    video = PacketAudit(2, "a", "p", "d", "t")
+    subtitle = PacketAudit(3, "b", "p", "d", "t")
+    errors = packet_errors(streams, [video, subtitle], [PacketAudit(2, "x", "p", "d", "t"), subtitle])
     assert len(errors) == 1 and "stream #0 (video/hevc)" in errors[0]
 
 
@@ -381,3 +384,32 @@ def test_rejected_ffmpeg_candidate_falls_back_to_mkvtoolnix(library, monkeypatch
         assert result.status == "completed", (result.error_message, result.validation_errors)
         assert calls == [config.ffmpeg_binary, config.mkvmerge_binary]
         assert len(preview(client)[1]["tracks"]) == 1
+
+
+def test_timing_mismatch_prevents_replacement(library, monkeypatch):
+    from dataclasses import replace
+    from app.workers.ffmpeg import FFmpegEncoder
+
+    config, target = library
+    original = target.read_bytes()
+    audit = FFmpegEncoder.remux_packet_hashes
+
+    def shift_candidate(self, job_id, ffprobe, path, streams):
+        hashes = audit(self, job_id, ffprobe, path, streams)
+        if path != target:
+            hashes[0] = replace(hashes[0], pts="shifted")
+        return hashes
+
+    monkeypatch.setattr(FFmpegEncoder, "remux_packet_hashes", shift_candidate)
+    with acquire_lane(config.database_path, "remux"), TestClient(create_app(config=config)) as client:
+        assert scan(client).json()["state"] == "completed"
+        item, plan = preview(client)
+        response = client.post("/api/subtitle-cleanup",
+                               json=payload(item, plan, [plan["tracks"][-1]["index"]]))
+        assert response.status_code == 201, response.text
+        result = run_job(config, response.json()["id"])
+        assert result.status == "failed"
+        assert "packet timing differs for stream #0" in result.error_message
+        assert "PTS" in result.error_message
+        assert not result.source_replaced
+        assert target.read_bytes() == original
