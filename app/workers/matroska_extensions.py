@@ -178,8 +178,12 @@ def _track(f: BinaryIO, end: int, check: Callable[[], None]) -> TrackAudit:
 
 
 def _block(f: BinaryIO, elem: Element) -> tuple[int, int, int]:
-    number, unknown = _vint(f, elem.end)
-    if unknown or not number:
+    # All-one VINT_DATA is reserved only for EBML Element Data Size, not
+    # a Block's TrackNumber (RFC 9559 section 10 / RFC 8794 section 6.2).
+    # In particular, 0xFF is track 127. Declared track identity is checked
+    # after scanning the Segment, independently of the VINT encoding.
+    number, _ = _vint(f, elem.end)
+    if not number:
         raise _invalid("invalid block track number.")
     _read(f, 3, elem.end)  # signed relative timecode and flags; may be re-muxed.
     return number, f.tell(), elem.end
