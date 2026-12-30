@@ -29,7 +29,7 @@ function jobTitle(job) { return job.kind === 'subtitle_cleanup' ? 'Subtitle Clea
 function jobDetails(job) {
   if (job.kind === 'subtitle_cleanup') return `<div class="job-name">${esc(job.name)}</div>
     <p class="job-meta">Subtitle Cleanup · Lossless remux · FFmpeg / MKVToolNix</p>
-    <p class="job-meta">${job.subtitle_keep_indices.length} kept · ${job.subtitle_removed_count} removed</p>
+    <p class="job-meta">${job.subtitle_keep_indices.length} kept · ${job.subtitle_removed_count} removed${job.subtitle_default_index == null ? '' : ` · Default: source #${job.subtitle_default_index}`}</p>
     <p class="${savingClass(job)}">${esc(measuredChange(job) || 'Saving measured after completion')}</p>
     <p class="job-meta">Replace source only after lossless validation</p>`;
   const estimate = job.estimate_basis === 'planning_range'
@@ -211,7 +211,7 @@ export function renderHistory(queue) {
       data-sort-finished="${job.finished_at ? new Date(job.finished_at).getTime() : 0}">
     <th scope="row">${esc(job.name)}${(job.reasons ?? []).map(reason => `<small class="${historyReasonClass(job, reason)}">${esc(reason)}</small>`).join('')}${error}</th>
     <td><span class="badge ${job.status === 'completed' ? 'green' : job.status === 'failed' ? 'red' : 'blue'}">${esc(job.status)}</span></td>
-    <td>${esc(jobTitle(job))}${job.kind === 'subtitle_cleanup' ? `<small>${job.subtitle_keep_indices.length} kept · ${job.subtitle_removed_count} removed</small>` : ''}<small>${isReal ? (job.source_replaced ? 'Source replaced' : 'Source kept') : 'Simulation · source unchanged'}</small><small>${esc(label(job.backend))}</small>${job.chosen_video_bitrate ? `<small>Video bitrate ${esc(bitrate(job.chosen_video_bitrate))} · chosen for this file</small>` : ''}</td>
+    <td>${esc(jobTitle(job))}${job.kind === 'subtitle_cleanup' ? `<small>${job.subtitle_keep_indices.length} kept · ${job.subtitle_removed_count} removed${job.subtitle_default_index == null ? '' : ` · Default: source #${job.subtitle_default_index}`}</small>` : ''}<small>${isReal ? (job.source_replaced ? 'Source replaced' : 'Source kept') : 'Simulation · source unchanged'}</small><small>${esc(label(job.backend))}</small>${job.chosen_video_bitrate ? `<small>Video bitrate ${esc(bitrate(job.chosen_video_bitrate))} · chosen for this file</small>` : ''}</td>
     <td>${esc(size(job.source_size))}</td>
     <td>${actualOutput ? esc(size(job.output_size)) : job.status === 'completed' ? job.estimate_basis === 'planning_range' ? `${esc(size(job.estimated_output_size_low))} – ${esc(size(job.estimated_output_size_high))} planning` : `~${esc(size(job.estimated_output_size))} estimate` : '—'}${outputPath}</td>
     <td class="${actualSaving ? savingClass(job) : 'saving'}">${savingText}</td>

@@ -203,6 +203,8 @@ legend { color: var(--muted); padding: 0 5px; }
 .subtitle-impact { margin: 14px 0; }
 .subtitle-actions { margin: 14px 0 10px; }
 #subtitles-search { flex: 1 1 180px; }
+.subtitle-default { margin: 0 0 10px; min-width: 0; }
+.subtitle-default select { max-width: 100%; }
 .subtitle-table { max-height: 42vh; overflow: auto; }
 .subtitle-table thead th { position: sticky; top: 0; z-index: 1; background: var(--panel); }
 .subtitle-table td, .subtitle-table th { padding: 9px 10px; }

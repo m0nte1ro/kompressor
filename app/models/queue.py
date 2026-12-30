@@ -87,6 +87,7 @@ class QueueJob(BaseModel):
     kind: Literal["encode", "subtitle_cleanup"] = "encode"
     subtitle_keep_indices: list[int] = Field(default_factory=list)
     subtitle_removed_count: int = Field(default=0, ge=0)
+    subtitle_default_index: Annotated[int, Field(ge=0, strict=True)] | None = None
     preserve_audio: bool
     requested_preserve_audio: bool | None = None
     preserve_subtitles_and_metadata: bool = Field(validation_alias=SUBTITLES_AND_METADATA)
@@ -141,11 +142,13 @@ class QueueJob(BaseModel):
             if (self.backend != "remux" or self.preset is not None
                     or self.execution_mode != "real" or not self.replace_source
                     or not self.preserve_audio or not self.preserve_subtitles_and_metadata
-                    or self.subtitle_removed_count < 1
+                    or (self.subtitle_removed_count == 0 and self.subtitle_default_index is None)
+                    or (self.subtitle_default_index is not None
+                        and self.subtitle_default_index not in self.subtitle_keep_indices)
                     or len(set(self.subtitle_keep_indices)) != len(self.subtitle_keep_indices)
                     or any(i < 0 for i in self.subtitle_keep_indices)):
                 raise ValueError("Invalid subtitle cleanup job.")
-        elif self.backend == "remux" or self.preset is None:
+        elif self.backend == "remux" or self.preset is None or self.subtitle_default_index is not None:
             raise ValueError("An encode requires a CPU/GPU preset.")
         return self
 

@@ -230,7 +230,7 @@ class RealEncoderWorker:
         """
         if job.kind == "subtitle_cleanup":
             from app.services.subtitles import subtitle_reasons
-            reasons = subtitle_reasons(item, [], job.subtitle_keep_indices)
+            reasons = subtitle_reasons(item, [], job.subtitle_keep_indices, job.subtitle_default_index)
         else:
             reasons = self._capability(job.backend).reasons(item, job)
         reference = job.source_reference

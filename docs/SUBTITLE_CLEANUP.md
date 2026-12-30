@@ -14,6 +14,18 @@ the display, not the selection. Keep English + Portuguese uses the tagged
 language (eng/en, por/pt including regional variants), never guesses untagged
 language from audio or subtitles. Titles and SDH/Forced/Default flags help
 distinguish tracks. Removal of default/forced/all tracks is explicitly warned.
+
+Use **Default subtitle** to select a specific retained stream by index, language,
+codec and title. For example, choose an Iberian / Portuguese (Portugal) SRT
+instead of a Brazilian or PGS track, even when both use the same `por` tag.
+The initial **Preserve existing defaults** option keeps every retained flag as
+before. An explicit choice sets that subtitle's Default flag and clears it on
+all other retained subtitles. It does not change Forced, SDH, language tags,
+track order or audio/video defaults. Unchecking the chosen track resets the
+choice with a warning; filtering does not affect it. A default-only change
+is supported; an unchanged selection is not queued. The final confirmation
+identifies the chosen track. A player such as Zidoo can still override the
+container default according to its settings, so verify playback on your device.
 Confirm the final counts to queue a replacement. No batch destructive action.
 
 The Remux Queue is distinct from CPU and GPU. Priority, Move next, pause/resume,
@@ -42,9 +54,12 @@ the final journalled source swap is not stoppable from the UI.
 
 ## Execution
 
-The UI passes FFprobe stream indices plus the inventory revision; only a strict
-subset of the actual subtitle indices is accepted. An empty subset requires
-explicit confirmation. The worker repeats policy and source checks, probes the
+The UI passes FFprobe stream indices plus the inventory revision and an optional
+default stream index. A selection must be a subset of the actual subtitle
+indices. Keeping all tracks requires an actual default change; an empty subset
+requires explicit confirmation and cannot have a new default. The chosen default
+must be retained. Both engines apply the flag change in the same remux (no
+second pass). The worker repeats policy and source checks, probes the
 source, identifies MKVToolNix track IDs and checks stream ordering. FFmpeg
 stream copy is attempted first with explicit maps, timestamps and dispositions,
 and automatic bitstream filters disabled. mkvpropedit restores original TrackUIDs
@@ -60,7 +75,10 @@ are treated as failures.
 Before replacing anything, compare the number, order, size and SHA-256 digest
 of every retained video, audio and subtitle packet (including in-band HEVC
 RPU/EL and HDR10+ SEI), codecs, private data, track UIDs/flags and supported
-metadata. A bounded-memory EBML audit also compares original Colour/Mastering
+metadata. The requested Default flags are compared against the exact expected
+outputs in both FFprobe dispositions and MKVToolNix track properties; all other
+checks remain unchanged. The source probe/identification is not mutated.
+A disabled Matroska track cannot be chosen as default. A bounded-memory EBML audit also compares original Colour/Mastering
 fields, codec BlockAdditionMapping configuration (including dvcC/dvvC), and
 each BlockAdditional payload bound to its block/track. This covers opaque
 extension bytes that streamhash does not expose. No DV profile conversion,
@@ -115,11 +133,17 @@ original stays in place. Existing History records are not rechecked retroactivel
   "media_id": "file-id-from-inventory",
   "revision_id": "revision-from-preview",
   "keep_indices": [8, 11],
-  "confirm_remove_all": false
+  "confirm_remove_all": false,
+  "default_index": 11
 }
 ```
 
 Indices are per-file FFprobe indices, not ordinal numbers or MKVToolNix IDs.
+Omit `default_index` or use `null` to preserve existing default flags (including
+older clients and persisted jobs). Explicit `default_index` must be a retained
+subtitle index, not an audio/video index or a removed track. It is persisted as
+`subtitle_default_index` on the queue job and reported using the original stream
+index in Queue and History.
 Existing `/api/queue` endpoints manage the job. `kind=subtitle_cleanup`,
 `backend=remux` and `preset=null` distinguish it from encoding. Completed
 subtitle jobs do not offer VMAF/Compare/Replace source; no kept encode exists.

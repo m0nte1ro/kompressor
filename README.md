@@ -52,7 +52,12 @@ unchecked tracks are removed. All start checked. Use the header checkbox or
 review the selection and confirm removal.
 
 The dedicated remux worker uses FFmpeg stream copy with MKVToolNix fallback, copies every video and audio track
-and retains only the selected subtitles. No preset, minimum saving, CPU encode
+and retains only the selected subtitles. In the Manage subtitles dialog, choose
+a retained stream as the sole default subtitle (e.g. Portuguese / Iberian SRT)
+while removing tracks, or change the default without removing any. The default
+choice is optional; existing flags are preserved otherwise. Only subtitle
+Default flags may change, never Forced flags or audio/video defaults. Players
+may override the MKV default with their own language preferences. No preset, minimum saving, CPU encode
 or GPU is needed. Before replacing the source, both engines must preserve the
 retained packets’ content (SHA-256), order, PTS, DTS and duration, as well as
 supported metadata, chapters and attachments. A timing mismatch identifies
