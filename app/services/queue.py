@@ -264,7 +264,7 @@ class QueueService(QueueHistory, QueueRecovery, RealJobLifecycle, WorkerControls
             item = entry.item
             if item.revision_id != request.revision_id:
                 raise QueueConflict("The file revision changed; reopen the subtitles dialog.")
-            reasons = subtitle_reasons(item, entry.tags, request.keep_indices)
+            reasons = subtitle_reasons(item, entry.tags, request.keep_indices, request.default_index)
             if any(j.media_id == request.media_id and j.scope == request.scope
                    for j in self.repository.pending()):
                 reasons.append("Already queued or active.")
@@ -281,6 +281,7 @@ class QueueService(QueueHistory, QueueRecovery, RealJobLifecycle, WorkerControls
                 source_codec=item.video_codec, execution_mode="real", source_file_id=item.id,
                 source_revision_id=item.revision_id, source_reference=reference, replace_source=True,
                 subtitle_keep_indices=sorted(request.keep_indices),
+                subtitle_default_index=request.default_index,
                 subtitle_removed_count=len(subtitle_tracks(item.probe)) - len(request.keep_indices),
                 created_at=now())
             reasons = self.worker.enqueue_reasons(item, job, replacement=replacement.get(item.id, []))
@@ -463,7 +464,7 @@ class QueueService(QueueHistory, QueueRecovery, RealJobLifecycle, WorkerControls
                         continue
                     try:
                         entry = self.catalog.find(job.media_id, job.scope)
-                        reasons = subtitle_reasons(entry.item, entry.tags, job.subtitle_keep_indices)
+                        reasons = subtitle_reasons(entry.item, entry.tags, job.subtitle_keep_indices, job.subtitle_default_index)
                         if job.source_revision_id != entry.item.revision_id:
                             reasons.append("Source revision changed after selection.")
                         if job.status == "queued":

@@ -54,18 +54,32 @@ def identify(binary: str, path: Path) -> dict:
     return value
 
 
-def retained_streams(raw: dict, keep: list[int]) -> list[dict]:
+def retained_streams(raw: dict, keep: list[int], default_index: int | None = None) -> list[dict]:
+    """Build the exact expected output; only explicitly requested subtitle defaults may change."""
     streams = raw.get("streams", [])
     subtitle_ids = {s["index"] for s in streams if s["codec_type"] == "subtitle"}
-    if not set(keep) < subtitle_ids or len(set(keep)) != len(keep):
+    selected = set(keep)
+    if (not subtitle_ids or not selected <= subtitle_ids or len(selected) != len(keep)
+            or (default_index is None and selected == subtitle_ids)
+            or (default_index is not None and default_index not in selected)):
         raise Conflict("The selected subtitle streams no longer match the source.")
     if any(s["codec_type"] not in {*TRACK_TYPES, "attachment"} for s in streams):
         raise Conflict("Unsupported stream type.")
-    return [s for s in streams if s["codec_type"] != "subtitle" or s["index"] in keep]
+    retained = []
+    for stream in streams:
+        if stream["codec_type"] == "subtitle":
+            if stream["index"] not in selected:
+                continue
+            if default_index is not None:
+                stream = {**stream, "disposition": {**stream.get("disposition", {}),
+                          "default": int(stream["index"] == default_index)}}
+        retained.append(stream)
+    return retained
 
 
-def mkv_plan(binary: str, path: Path, raw: dict, mkv: dict, keep: list[int]) -> tuple[list[str], list[dict]]:
-    retained = retained_streams(raw, keep)
+def mkv_plan(binary: str, path: Path, raw: dict, mkv: dict, keep: list[int],
+             default_index: int | None = None) -> tuple[list[str], list[dict]]:
+    retained = retained_streams(raw, keep, default_index)
     streams = [s for s in raw["streams"] if s["codec_type"] != "attachment"]
     tracks = mkv.get("tracks", [])
     # FFprobe stream indices are NOT MKVToolNix IDs. Match ordered stream kinds,
@@ -75,7 +89,16 @@ def mkv_plan(binary: str, path: Path, raw: dict, mkv: dict, keep: list[int]) -> 
                                            for s, t in zip(streams, tracks)):
         raise Conflict("FFprobe and MKVToolNix disagree about track ordering.")
     retained_ids = {s["index"] for s in retained}
-    kept_tracks = [t for s, t in zip(streams, tracks) if s["index"] in retained_ids]
+    kept_tracks = []
+    for s, t in zip(streams, tracks):
+        if s["index"] not in retained_ids:
+            continue
+        if default_index is not None and s["codec_type"] == "subtitle":
+            props = t.get("properties", {})
+            if s["index"] == default_index and props.get("enabled_track") is False:
+                raise Conflict("A disabled subtitle track cannot be made default.")
+            t = {**t, "properties": {**props, "default_track": s["index"] == default_index}}
+        kept_tracks.append(t)
     subtitle_ids = [str(t["id"]) for t in kept_tracks if t["type"] == "subtitles"]
     args = [binary, "--gui-mode", "-o", "{output}",
             "--track-order", ",".join(f"0:{t['id']}" for t in kept_tracks)]
@@ -248,7 +271,7 @@ def execute_subtitle_cleanup(worker: RealEncoderWorker, job: QueueJob, entry) ->
     reference = job.source_reference
     assert queue is not None and reference is not None
     item = entry.item
-    reasons = subtitle_reasons(item, entry.tags, job.subtitle_keep_indices)
+    reasons = subtitle_reasons(item, entry.tags, job.subtitle_keep_indices, job.subtitle_default_index)
     if reasons:
         raise Conflict(" ".join(reasons))
     worker.guard.before_processing(reference)
@@ -270,13 +293,13 @@ def execute_subtitle_cleanup(worker: RealEncoderWorker, job: QueueJob, entry) ->
     fresh = worker.probe.inspect(source)
     if [s.model_dump() for s in subtitle_tracks(fresh)] != [s.model_dump() for s in subtitle_tracks(item.probe)]:
         raise Conflict("Subtitle metadata changed since selection; rescan and review.")
-    if reasons := subtitle_reasons(item.model_copy(update={"probe": fresh}), entry.tags, job.subtitle_keep_indices):
+    if reasons := subtitle_reasons(item.model_copy(update={"probe": fresh}), entry.tags, job.subtitle_keep_indices, job.subtitle_default_index):
         raise Conflict(" ".join(reasons))
     ffprobe = worker.probe.binary
     raw = raw_probe(ffprobe, source)
     mkv = identify(worker.mkvmerge_binary, source)
-    retained = retained_streams(raw, job.subtitle_keep_indices)
-    command, kept_tracks = mkv_plan(worker.mkvmerge_binary, source, raw, mkv, job.subtitle_keep_indices)
+    retained = retained_streams(raw, job.subtitle_keep_indices, job.subtitle_default_index)
+    command, kept_tracks = mkv_plan(worker.mkvmerge_binary, source, raw, mkv, job.subtitle_keep_indices, job.subtitle_default_index)
 
     def check_original():
         worker.guard.before_replacement(reference)
@@ -384,7 +407,10 @@ def execute_subtitle_cleanup(worker: RealEncoderWorker, job: QueueJob, entry) ->
     notes.append(f"Validated remux engine: {engine}.")
     if attempts:
         notes.extend(f"Fallback after rejected candidate: {reason}" for reason in attempts)
-    notes.append(f"Lossless subtitle cleanup: {job.subtitle_removed_count} removed, {len(job.subtitle_keep_indices)} kept.")
+    summary = f"Lossless subtitle cleanup: {job.subtitle_removed_count} removed, {len(job.subtitle_keep_indices)} kept."
+    if job.subtitle_default_index is not None:
+        summary += f" Default subtitle set to original stream #{job.subtitle_default_index}."
+    notes.append(summary)
     completed = worker._persist("record the completed remux", lambda: queue.complete_real_job(
         job.id, str(source), final_identity[2], source_replaced=True, notes=notes))
     if completed:
