@@ -78,7 +78,10 @@ RPU/EL and HDR10+ SEI), codecs, private data, track UIDs/flags and supported
 metadata. The requested Default flags are compared against the exact expected
 outputs in both FFprobe dispositions and MKVToolNix track properties; all other
 checks remain unchanged. The source probe/identification is not mutated.
-A disabled Matroska track cannot be chosen as default. A bounded-memory EBML audit also compares original Colour/Mastering
+A disabled Matroska track cannot be chosen as default. The EBML audit accepts valid Block TrackNumbers across
+VINT width boundaries (including track 127 encoded as `0xFF`); the unknown-size
+sentinel applies only to element sizes. Zero/undeclared track numbers,
+malformed headers and invalid element sizes still fail closed. A bounded-memory EBML audit also compares original Colour/Mastering
 fields, codec BlockAdditionMapping configuration (including dvcC/dvvC), and
 each BlockAdditional payload bound to its block/track. This covers opaque
 extension bytes that streamhash does not expose. No DV profile conversion,
