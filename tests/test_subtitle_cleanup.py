@@ -1,5 +1,6 @@
 """Real MKV fixtures and scheduler/API safety regressions for subtitle cleanup."""
 from pathlib import Path
+import json
 import os
 import shutil
 import subprocess
@@ -362,15 +363,43 @@ def test_ffmpeg_primary_can_succeed_without_mkvmerge_remux(library, monkeypatch)
         assert "Validated remux engine: FFmpeg." in result.reasons
 
 
-def test_rejected_ffmpeg_candidate_falls_back_to_mkvtoolnix(library, monkeypatch):
+@pytest.mark.parametrize("normalize", [False, True], ids=["ffmpeg-source", "mkvmerge-source"])
+def test_rejected_ffmpeg_candidate_falls_back_to_mkvtoolnix(library, monkeypatch, normalize):
     from app.workers import subtitle_remux
     from app.workers.ffmpeg import FFmpegEncoder
     config, target = library
+    # MKVToolNix may regenerate AAC timing on its first mux of an FFmpeg source.
+    # Also exercise a stable fallback with an MKVToolNix-authored source.
+    if normalize:
+        normalized = target.with_name("normalized.mkv")
+        subprocess.run(["mkvmerge", "-o", str(normalized), str(target)],
+                       check=True, capture_output=True, timeout=30)
+        os.replace(normalized, target)
+    original = target.read_bytes()
+
+    def audio_times(path):
+        # Independent oracle for this small fixture, grouped by track to ignore interleaving.
+        data = subprocess.check_output([
+            "ffprobe", "-v", "error", "-select_streams", "a", "-show_packets",
+            "-show_entries", "packet=stream_index,pts_time,dts_time,duration_time",
+            "-of", "json", str(path)], timeout=15)
+        times = {}
+        for packet in json.loads(data)["packets"]:
+            times.setdefault(packet["stream_index"], []).append(
+                tuple(packet.get(key) for key in ("pts_time", "dts_time", "duration_time")))
+        assert len(times) == 2
+        return times
+
+    source_times = audio_times(target)
+    fallback_times = {}
     calls = []
     run = FFmpegEncoder.remux_subtitles
     def observe(self, job, source, command, progress, **kwargs):
         calls.append(command[0])
-        return run(self, job, source, command, progress, **kwargs)
+        output = run(self, job, source, command, progress, **kwargs)
+        if command[0] == config.mkvmerge_binary:
+            fallback_times.update(audio_times(output.partial_path))
+        return output
     monkeypatch.setattr(FFmpegEncoder, "remux_subtitles", observe)
     def reject(*args):
         raise Conflict("Injected FFmpeg metadata mismatch")
@@ -381,8 +410,17 @@ def test_rejected_ffmpeg_candidate_falls_back_to_mkvtoolnix(library, monkeypatch
         response = client.post("/api/subtitle-cleanup", json=payload(item, plan, [plan["tracks"][0]["index"]]))
         assert response.status_code == 201, response.text
         result = run_job(config, response.json()["id"])
-        assert result.status == "completed", (result.error_message, result.validation_errors)
         assert calls == [config.ffmpeg_binary, config.mkvmerge_binary]
+        assert fallback_times
+        if not normalize and source_times != fallback_times:
+            assert result.status == "failed"
+            assert "MKVToolNix: Retained packet timing differs" in result.error_message
+            assert not result.source_replaced
+            assert target.read_bytes() == original
+            return
+        assert fallback_times == source_times
+        assert result.status == "completed", (result.error_message, result.validation_errors)
+        assert "Validated remux engine: MKVToolNix." in result.reasons
         assert len(preview(client)[1]["tracks"]) == 1
 
 

@@ -501,9 +501,11 @@ class FFmpegEncoder:
             watch.finish()
             if process.poll() is None:
                 self._terminate(process)
-            reader.join()
-            process.stdout.close()
-            process.stderr.close()
+            # A process stuck in uninterruptible I/O may outlive the kill timeout.
+            if process.poll() is not None:
+                reader.join()
+                process.stdout.close()
+                process.stderr.close()
             with self._lock:
                 self._processes.pop(job_id, None)
                 cancelled = job_id in self._cancelled

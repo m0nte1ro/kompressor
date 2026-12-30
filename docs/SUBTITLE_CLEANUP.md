@@ -98,8 +98,10 @@ fail validation. Removed tracks and external subtitles are outside this audit.
 A rejection such as `Retained packet timing differs for stream #8 (subtitle/subrip): PTS, DTS.`
 refers to the source index even if the output track was renumbered. A rejected
 FFmpeg candidate can still be followed by a validated MKVToolNix fallback.
-If neither passes, the original stays in place. Existing History records are
-not rechecked retroactively.
+MKVToolNix may regenerate AAC timestamps or durations on its first remux of
+an FFmpeg-authored file. Even when the audio payload matches, a change to the
+reported timeline rejects that candidate. If neither engine passes, the
+original stays in place. Existing History records are not rechecked retroactively.
 
 ## API
 
